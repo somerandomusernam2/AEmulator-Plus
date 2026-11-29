@@ -1467,7 +1467,7 @@ open class VmActivity : ComponentActivity() {
                     }
                     Surface(Modifier.weight(1f).fillMaxWidth(), color = Color(0xFF101010), shape = MaterialTheme.shapes.medium) {
                         SelectionContainer {
-                            Text(shellOut.ifEmpty { stringResource(R.string.m_shell_hint) },
+                            Text(shellOut.ifEmpty { stringResource(R.string.vm_root_shell_hint) },
                                 Modifier.verticalScroll(scroll).padding(8.dp),
                                 color = Color(0xFFD0D0D0), fontSize = 12.sp, lineHeight = 15.sp,
                                 fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)

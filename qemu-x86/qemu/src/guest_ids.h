@@ -58,6 +58,11 @@ int guest_ids_setgroups(int size, const gid_t *list);
  * SO_PEERCRED. Возвращает 1, если нашли (тогда *uid и *gid заполнены).
  */
 int guest_ids_peercred(int pid, int *uid, int *gid);
+void guest_ids_supersu_socket(char *name, size_t len);
+bool guest_ids_supersu_socket_fd(int fd);
+int guest_ids_supersu_proc_open(const char *path, int flags);
+ssize_t guest_ids_supersu_app_exe(long pid, char *out, size_t cap);
+bool guest_ids_supersu_request_dir(const char *path);
 
 /*
  * Смена владельца файла. Хозяин её нам не даст (мы не root), а гостю она
@@ -74,6 +79,7 @@ int guest_ids_chown_forgive(int host_errno, const char *what);
 #define GUEST_IDS_ENV_N   5
 #define GUEST_IDS_ENV_LEN 512
 int guest_ids_child_env(char out[][GUEST_IDS_ENV_LEN], int max);
+int guest_ids_exec_env(char out[][GUEST_IDS_ENV_LEN], int max, const char *file);
 /* Строка окружения — одна из тех, что задаёт guest_ids_child_env. */
 bool guest_ids_is_child_env(const char *e);
 

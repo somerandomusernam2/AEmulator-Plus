@@ -90,6 +90,7 @@ static char g_tunsock[108];
 static char g_tunflag[300];      // AEMU64_TUNFLAG: while this host file exists, the guest's connections go through the tunnel (tunemu.h)
 static char g_tunexempt[80];     // AEMU64_TUNEXEMPT: guest uids whose sockets are never captured
 static u32 g_real_uid;
+static int g_supersu_context;
 static char g_qemu[512];        // translator for the firmware's 32-bit programs (AEMU64_QEMU): qemu-arm, or qemu-i386 for an x86 firmware
 static char g_qemu64[512];      // translator for the 64-bit programs of a firmware that is not arm64 (AEMU64_QEMU64): qemu-x86_64
 static int g_xlate64;           // this process is that translator running a 64-bit x86 program (g_is32 is set as well: it is a translator process)
@@ -625,7 +626,7 @@ static long do_exec(const char *path, char *const argv[], char *const envp[]) {
     u64 na = 0, ne = 0;
     if (argv) while (argv[na]) na++;
     if (envp) while (envp[ne]) ne++;
-    u64 need = (na + ne + 26) * sizeof(char *);
+    u64 need = (na + ne + 27) * sizeof(char *);
     char **v = (char **)S6(NR_mmap, 0, need, 3, 0x22, -1, 0);
     if ((u64)v >= (u64)-4095) return -ENOMEM;
     char **a = v, **e;
@@ -635,6 +636,7 @@ static long do_exec(const char *path, char *const argv[], char *const envp[]) {
     for (u64 i = 1; i < na; i++) *a++ = argv[i];
     *a++ = 0;
     e = a;
+    if (g_supersu_context) *a++ = "AEMU64_SUPERSU_CONTEXT=1";
     for (u64 i = 0; i < ne; i++) if (!env_is_ours(envp[i])) *a++ = envp[i];
     static char e_root[540], e_props[540], e_binder[140], e_hwbinder[140], e_vndbinder[140], e_id[64], e_f[] = "AEMU64_F=1", e_tund[140], e_tunflag[330], e_tunex[100];
     memcpy(e_root, "AEMU64_ROOT=", 12); memcpy(e_root + 12, g_root, g_rootlen + 1);
@@ -693,6 +695,7 @@ static char *pb_get(void) {
 }
 static void pb_put(char *b) { __atomic_store_n(&g_pbbusy[(b - g_pb[0]) / (3 * PATH_MAX)], 0, __ATOMIC_RELEASE); }
 
+#include "../supersu_socket.h"
 // Added for AEmulator Plus (2026-11-29): the address getsockname()/getpeername() returned, as the guest wrote it
 // (a service's <name>.sock in the run directory is /dev/socket/<name>; any other host path is made a guest path)
 static void sockaddr_to_guest(struct sockaddr_un *sa, u32 *lenp) {
@@ -712,16 +715,27 @@ static void sockaddr_to_guest(struct sockaddr_un *sa, u32 *lenp) {
 }
 
 static long unix_addr(long nr, long fd, const struct sockaddr_un *sa, u64 len, char *pb) {
+    struct sockaddr_un addr;
+    char *path = pb;
+    char *buffer = pb + PATH_MAX;
+    const char *host;
+    int error = 0;
+    u64 path_len;
+    u64 host_len;
+
+    if (supersu_socket_address(&addr, sa, len)) return S3(nr, fd, &addr, len);
     if (sa && len > 2 && sa->family == 1 && sa->path[0] == '/') {
-        char *p = pb, *buf = pb + PATH_MAX; int err = 0;
-        u64 n = len - 2; if (n > 108) n = 108;
-        memcpy(p, sa->path, n); p[n] = 0;
-        const char *h = xl(p, buf, &err);
-        if (!h) return err;
-        u64 hl = slen(h);
-        if (hl >= 108) return -ENAMETOOLONG;
-        struct sockaddr_un t; t.family = 1; memcpy(t.path, h, hl + 1);
-        return S3(nr, fd, &t, 2 + hl + 1);
+        path_len = len - 2;
+        if (path_len > 108) path_len = 108;
+        memcpy(path, sa->path, path_len);
+        path[path_len] = 0;
+        host = xl(path, buffer, &error);
+        if (!host) return error;
+        host_len = slen(host);
+        if (host_len >= sizeof addr.path) return -ENAMETOOLONG;
+        addr.family = 1;
+        memcpy(addr.path, host, host_len + 1);
+        return S3(nr, fd, &addr, 2 + host_len + 1);
     }
     return S3(nr, fd, sa, len);
 }
@@ -886,6 +900,7 @@ static long send_retry(long nr, const long *a0) {
 }
 
 #include "../vmount.h"
+#include "../guest_owner.h"
 #include "../tunemu.h"          // Added for AEmulator Plus (2026-11-28): emulated /dev/net/tun
 
 static long trap2_base(long nr, long *a, void *uc, char **pbp) {
@@ -908,9 +923,19 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
                 if (seq(P(1), "/dev/input/aemu-spen")) return input_open_at(g_spen, IN_SPEN, a[2]);
                 if (pre(P(1), "/dev/input/event")) return input_open(a[2]);
             }
+            if (pre(P(1), "/proc/")) {
+                long status = supersu_proc_status(P(1), PB(1), PB(2), a[2]);
+
+                if (status >= 0) return status;
+            }
             if (seq(P(1), "/proc/meminfo")) { long r = meminfo_open(); if (r >= 0) return r; }
             u64 pl = slen(P(1));
             if (pre(P(1), "/proc/") && ((pl >= 13 && seq(P(1) + pl - 13, "/attr/current")) || (pl >= 10 && seq(P(1) + pl - 10, "/attr/exec")))) {
+                if (g_supersu_context && g_uid == 0 && supersu_self_context_path(P(1))) {
+                    static const char context[] = "u:r:init:s0";
+
+                    return fake_memfile("aemu-attr", context, sizeof context);
+                }
                 return fake_memfile("aemu-attr", "u:r:su:s0\n", 10);
             }
             if (seq(P(1), "/sys/fs/selinux/enforce")) {
@@ -955,10 +980,14 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
         long r = S4(nr, a[0], h1, a[2], a[3]);
         if (r == 0) {
             struct kstat *st = (struct kstat *)a[2];
-            fake_owner(st);
-            // an app's own data belongs to the app (the class loader refuses an oat directory of another owner)
             u32 own[2];
-            if (a[1] && pre(P(1), "/data/") && S4((a[3] & 0x100) ? NR_lgetxattr : NR_getxattr, h1, OWN_ATTR, own, sizeof own) == sizeof own) {
+            u32 request_mode = supersu_request_guest_mode(P(1), st->st_mode);
+
+            fake_owner(st);
+            if (request_mode) st->st_mode = request_mode;
+            if ((P(1) && pre(P(1), "/data/") &&
+                 S4((a[3] & 0x100) ? NR_lgetxattr : NR_getxattr, h1, OWN_ATTR, own, sizeof own) == sizeof own) ||
+                relative_directory_owner(a[0], h1, a[3], st, own)) {
                 st->st_uid = own[0]; st->st_gid = own[1];
             } else if (g_uid >= 10000 && st->st_uid == 0 && a[1] && (pre(P(1), "/data/data/") || pre(P(1), "/data/user/"))) {
                 st->st_uid = (u32)g_uid; st->st_gid = (u32)g_gid;
@@ -1019,9 +1048,11 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
     case NR_mkdirat: case NR_unlinkat: case NR_fchmodat: case NR_utimensat: case NR_mknodat:
     case NR_statx: {
         char *b1 = PB(0);
+        long mode;
+
         NEEDX(1);
-        // Added for AEmulator Plus (2026-11-21): the emulated root keeps the owner bits (vmount.h, vm_mode_fix)
-        return S5(nr, a[0], h1, vm_mode_fix(nr, a[0], h1, a[2]), a[3], a[4]);
+        mode = supersu_request_host_mode(nr, a[0], P(1), h1, a[2]);
+        return S5(nr, a[0], h1, vm_mode_fix(nr, a[0], h1, mode), a[3], a[4]);
     }
     case NR_fchown: own_put(7 /*fsetxattr*/, a[0], a[1], a[2]); return 0;
     case NR_fchownat: {
@@ -1048,6 +1079,7 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
         long r = S4(nr, a[0], h1, t, PATH_MAX - 1);
         if (r < 0) return r;
         t[r] = 0;
+        supersu_resolve_app_process(P(1), t, b1);
         if (g_logpipe && pre(P(1), "/proc/") && pre(t, "pipe:")) { memcpy(t, "/dev/null", 10); r = 9; }
         if (pre(P(1), "/proc/") && t[0] == '/') {
             // what an open descriptor is: zygote (8.0+) lists its own before every fork and aborts on a file it does
@@ -1274,9 +1306,13 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
         return r;
     }
     case NR_getsockopt: {
+        long r;
+
         if (is_nl_fd((int)a[0])) return 0;
         if (g_vm && a[1] == 1 && a[2] == 31 /* SO_PEERSEC */) return vm_peersec(a[0], (char *)a[3], (u32 *)a[4]);   // Added for AEmulator Plus (2026-11-21): Zygisk, see vmount.h
-        long r = S5(nr, a[0], a[1], a[2], a[3], a[4]);
+        r = S5(nr, a[0], a[1], a[2], a[3], a[4]);
+        if (r == 0 && a[1] == 1 && a[2] == 17 && a[3] && a[4] && *(u32 *)a[4] >= 12 &&
+            supersu_peer_credentials(a[0], (u32 *)a[3])) return r;
         // SO_MARK read: fwmarkd of 8+ reads the socket's mark before setting its own (the set is forgiven above) and
         // answers every bind-to-network with -errno when this fails, so NetworkMonitor's probes never get out
         // ("Binding socket to network N failed: ENOPROTOOPT") and the Wi-Fi stays "validation failed". A guest socket
@@ -1304,7 +1340,13 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
         { long hr = g_tunflag[0] ? tun_sendto(a) : nh_sendto(a); if (hr != NH_PASS) return hr; }   // HTTP debugger: DNS / emulated VPN capture
         return send_retry(nr, a);
     }
+    case NR_recvmsg: return supersu_recvmsg(a[0], (struct msgh *)a[1], a[2]);
     case NR_sendmsg: {
+        int handled;
+        long result;
+
+        result = supersu_sendmsg(a[0], (const struct msgh *)a[1], a[2], &handled);
+        if (handled) return result;
         if (is_nl_fd((int)a[0])) {
             struct msgh *m = (struct msgh *)a[1];
             if (m && m->iov && m->iovlen > 0) {
@@ -1559,7 +1601,7 @@ static const u8 trapped[] = {
     NR_rt_sigaction, NR_reboot, NR_setregid, NR_setgid, NR_setreuid, NR_setuid, NR_setresuid, NR_getresuid,
     NR_setresgid, NR_getresgid, NR_setfsuid, NR_setfsgid, NR_getgroups, NR_setgroups, NR_getuid, NR_geteuid,
     NR_getgid, NR_getegid, NR_bind, NR_connect, NR_execve, NR_setsockopt, NR_unshare, 268 /* setns */, NR_timerfd_create,
-    NR_close, NR_getsockopt, NR_sendto, NR_sendmsg, NR_getsockname, NR_getpeername, NR_socket, NR_dup3,
+    NR_close, NR_getsockopt, NR_sendto, NR_sendmsg, NR_recvmsg, NR_getsockname, NR_getpeername, NR_socket, NR_dup3,
 };
 
 enum { L_TRAP = 240, L_ALLOW, L_SIG, L_MMAP, L_NR, L_PRCTL, L_N };
@@ -1705,6 +1747,7 @@ void aemu_main(u64 *sp) {
     if (n <= 0) die("cannot find myself", "");
     g_self[n] = 0;
     g_real_uid = (u32)S0(NR_getuid);
+    g_supersu_context = env_get(envp, "AEMU64_SUPERSU_CONTEXT") && supersu_socket_enabled();
     { struct kstat st; if (S2(NR_fstat, 2, &st) == 0 && ((st.st_mode & 0170000) == 0100000 || (st.st_mode & 0170000) == 0010000)) {
         g_logdev = st.st_dev; g_logino = st.st_ino; g_logpipe = (st.st_mode & 0170000) == 0010000; }
       if (g_logpipe && S2(NR_fstat, 0, &st) == 0 && (st.st_mode & 0170000) == 0010000 && st.st_dev == g_logdev) g_inino = st.st_ino; }

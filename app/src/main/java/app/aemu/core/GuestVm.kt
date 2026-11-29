@@ -123,6 +123,9 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
 
     /** Shell and adb are offered while the guest's adbd is up and the machine is on its way up or up (not recovery). */
     val adbAvailable: Boolean get() = VmUiPolicy.adbAvailable(state.name, adbdUp, recoveryMode)
+
+    @Volatile internal var activeRootMethod = RootMethod.NONE
+        private set
     @Volatile var bootAt = 0L
         private set
     @Volatile var bootDoneAt = 0L
@@ -391,6 +394,11 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         setAdbd(false)
         setState(State.PREPARING)
         try {
+            runnerRef?.chainsDdSu = null
+            runnerRef?.superSuQemu = false
+            activeRootMethod = ImageStore.get(ctx, img.id)?.settings?.rootMethod ?: settings.rootMethod
+            if (recoveryMode || lowPowerBoot || nativeBoot) activeRootMethod = RootMethod.NONE
+            if (GuestRunner.usesDirectNative32(img)) activeRootMethod = RootMethod.NONE
             if (recoveryMode) doRecovery() else if (lowPowerBoot) doCharging() else if (nativeBoot) doMmi() else doBoot()
         } catch (t: Throwable) {
             vibration.stop()
@@ -800,7 +808,9 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         killLeftovers()
         HostNative.limitStackSafe()
 
-        // 1. дерево
+        LegacyRootPackage.entries.forEach { it.deactivate(paths.root) }
+        if (!magiskOn && MagiskCore.leftovers(paths.root)) MagiskCore.deactivate(paths.root, ::log)
+
         val fixer = TreeFixer(ctx, paths, img, ::log)
         fixer.fixup()
         // Added for AEmulator Plus (2026-11-19): the GPU names of the chip this boot reports, for the qemu engines' GL servers (glUp)
@@ -1603,6 +1613,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         val stopAfter = if (engine == Engine.N64 && kernel.syncLog) runCatching { File(paths.root, "dev/.aemu-stop-after").readText().trim().toInt() }.getOrNull() else null
         if (stopAfter != null) log("stop-after $stopAfter of: " + plan.filter { !it.onDemand }.mapIndexed { i, s -> "$i ${s.name}" }.joinToString())
         var started = 0
+        if (!stopping) LegacyRootPackage.forMethod(activeRootMethod)?.let { startLegacyRoot(it, r) }
         // The guest's adbd is initialized here: binder is up, the linker config and class paths are written, the runner exists,
         // so `sh` and everything it execs start. Real init starts adbd at this point (before zygote); from now on the shell is
         // offered, however the rest of the boot goes.
@@ -1611,7 +1622,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             if (adb.savedEnabled()) { log("adb: network ADB was on for this VM, starting it"); adb.start() }
             log("★ adbd initialized ${(System.currentTimeMillis() - bootAt) / 1000} s after start: adb shell is available before the system finishes booting")
         }
-        // Magisk (VmSettings.magisk): init's post-fs-data stage, run by the host before the first service starts - except that real
+        // Magisk post-fs-data stage, run by the host before the first service starts - except that real
         // init has servicemanager running by then (it is started in `on init`, post-fs-data comes later). A module daemon started
         // from a post-fs-data script (LSPosed's lspd) talks to servicemanager at once; with none yet, every transaction on its
         // handle 0 failed with DeadObjectException for good ("error in addService", "service package is not started, wait 1s",
@@ -1622,6 +1633,13 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         if (plan.none { !it.onDemand && it.name == "servicemanager" }) magiskStage()
         for (svc in plan) {
             if (stopping) return
+            if (activeRootMethod == RootMethod.SUPERSU &&
+                svc.argv.firstOrNull()?.substringAfterLast('/') in setOf("su", "daemonsu") &&
+                (svc.name == "su_daemon" || svc.argv.any { it in setOf("--daemon", "--auto-daemon", "-d", "-ad") })) {
+                props.put("init.svc.${svc.name}", "stopped")
+                log("supersu: replaced firmware service ${svc.name}")
+                continue
+            }
             if (svc.onDemand) { props.put("init.svc.${svc.name}", "stopped"); continue }
             if (stopAfter != null && started++ >= stopAfter) {
                 log("stop-after $stopAfter: holding before ${svc.name}")
@@ -2410,7 +2428,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         }
     }.getOrDefault(false)
 
-    private fun spawn(name: String, cmd: List<String>, env: Map<String, String>) {
+    private fun spawn(name: String, cmd: List<String>, env: Map<String, String>): Process {
         val log = paths.log(name)
         // A real init starts services with cwd "/", and some firmware daemons open relative paths (MediaTek netd does
         // fopen("proc/cpuinfo")). qemu only remaps absolute guest paths, so netd must start inside the guest root,
@@ -2478,6 +2496,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             // a restarted service is already running again under this name
             synchronized(procs) { if (procs[name].let { it == null || it === p }) props.put("init.svc.$name", "stopped") }
         }, "log-$name").apply { isDaemon = true; start() }
+        return p
     }
 
     @Volatile private var socketDirObserver: android.os.FileObserver? = null
@@ -2854,7 +2873,10 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         everBooted = true
         log("★ $why in ${(bootDoneAt - bootAt) / 1000} s (UI not verified)")
         setState(State.RUNNING)
-        Thread { magiskBootComplete() }.start()
+        Thread {
+            LegacyRootPackage.forMethod(activeRootMethod)?.let { installLegacyRootManager(it) }
+            magiskBootComplete()
+        }.start()
         Thread { afterBoot() }.start()
     }
 
@@ -4352,12 +4374,115 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
     // compiles it later). Not for older guests: the option does not exist there and `pm` would refuse the whole command.
     val pmInstallFlags: String get() = if (img.api < 14) "-f -r" else if (img.api >= 36) "-r --dexopt-compiler-filter skip" else "-r"
 
-    fun installApk(apkOnSdcard: String): String = guestShell("pm install $pmInstallFlags $apkOnSdcard", 600_000)
+    fun installApk(apkOnSdcard: String): String {
+        val flags = pmInstallFlags
+        val result = guestShell("pm install $flags $apkOnSdcard", 600_000)
 
-    // ---- Magisk (VmSettings.magisk, see MagiskCore): the host plays the part of init's boot stages ----------------
+        if (flags.startsWith("-f ") && result.contains("unknown option: -f", ignoreCase = true)) {
+            return guestShell("pm install ${flags.removePrefix("-f ")} $apkOnSdcard", 600_000)
+        }
+        return result
+    }
+
+    private fun startLegacyRoot(provider: LegacyRootPackage, r: GuestRunner) {
+        runCatching {
+            require(provider.offered(img) && provider.installed(paths.root)) {
+                "This VM needs a compatible ${provider.method.id} package"
+            }
+            check(provider.runnerSupported(provider.runner(paths, img), engine)) {
+                "${provider.method.id} requires the updated guest runner"
+            }
+            when (provider) {
+                LegacyRootPackage.SUPERSU -> {
+                    r.superSuQemu = engine == Engine.KK
+                    try {
+                        launchSuperSu(r, useArm32 = false)
+                    } catch (failure: Exception) {
+                        if (stopping || !provider.canRetryWithArm32(paths.root, img)) throw failure
+                        log("supersu: ${failure.message}; trying the ARMv7 payload")
+                        provider.deactivate(paths.root)
+                        launchSuperSu(r, useArm32 = true)
+                    }
+                }
+                LegacyRootPackage.CHAINSDD -> {
+                    provider.activate(paths.root, img)
+                    r.chainsDdSu = provider.activeSu(paths.root)
+                }
+            }
+            recordLegacyRootStatus(provider, LegacyRootPackage.BootStage.WAITING_FOR_ANDROID)
+        }.onFailure {
+            activeRootMethod = RootMethod.NONE
+            r.chainsDdSu = null
+            r.superSuQemu = false
+            recordLegacyRootStatus(provider, LegacyRootPackage.BootStage.FAILED, it.message.orEmpty())
+            log("${provider.method.id}: setup failed: ${it.message}")
+            provider.deactivate(paths.root)
+        }
+    }
+
+    private fun launchSuperSu(r: GuestRunner, useArm32: Boolean) {
+        val argv = listOf(LegacyRootPackage.SUPERSU_DAEMON, "--auto-daemon")
+        val rootEnv = mapOf("DHD_UID" to "0", "DHD_GID" to "0", "AEMU64_CRASH" to "1")
+        val version: Pair<Int, String>
+        val daemon: Process
+
+        LegacyRootPackage.SUPERSU.activate(paths.root, img, useArm32)
+        version = r.run(listOf("/system/xbin/su", "-v"), 10_000, rootEnv)
+        check(version.first == 0 && version.second.isNotBlank()) {
+            "SuperSU's su -v failed (exit ${version.first}) ${version.second.trim().take(250)}".trimEnd()
+        }
+        log("supersu: su -v -> ${version.second.trim().take(250)}")
+        daemon = spawn("aemu-supersu", r.cmdline(argv),
+            r.env(rootEnv + ("AEMU64_SUPERSU_CONTEXT" to "1"), argv.first()))
+        if (daemon.waitFor(1_000, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+            check(daemon.exitValue() == 0) { "SuperSU daemon exited with code ${daemon.exitValue()}" }
+        }
+    }
+
+    private fun installLegacyRootManager(provider: LegacyRootPackage) {
+        val apk = provider.managerApk(paths.root)
+        val tempDir = MagiskCore.resolveInRoot(paths.root, "/data/local/tmp")
+
+        if (stopping) return
+        runCatching {
+            val staged: File
+            val result: String
+
+            require(apk.isFile) { "The root manager APK is missing" }
+            checkNotNull(tempDir) { "Cannot resolve /data/local/tmp in the VM" }
+            if (!provider.managerInstallPending(paths.root) &&
+                guestShell("pm path ${provider.packageName}").contains("package:")) {
+                recordLegacyRootStatus(provider, LegacyRootPackage.BootStage.MANAGER_INSTALLED)
+                return
+            }
+            java.nio.file.Files.createDirectories(tempDir.toPath())
+            staged = java.nio.file.Files.createTempFile(tempDir.toPath(), "aemu-${provider.method.id}-", ".apk").toFile()
+            try {
+                apk.copyTo(staged, overwrite = true)
+                staged.setReadable(true, false)
+                result = installApk("/data/local/tmp/${staged.name}").trim()
+                log("${provider.method.id}: manager install: ${result.take(300)}")
+                check(result.lineSequence().any { it.trim() == "Success" }) {
+                    result.ifBlank { "Package Manager returned no result" }
+                }
+                provider.clearManagerInstall(paths.root)
+                recordLegacyRootStatus(provider, LegacyRootPackage.BootStage.MANAGER_INSTALLED)
+            } finally {
+                staged.delete()
+            }
+        }.onFailure {
+            recordLegacyRootStatus(provider, LegacyRootPackage.BootStage.FAILED, it.message.orEmpty())
+            log("${provider.method.id}: manager install failed: ${it.message}")
+        }
+    }
+
+    private fun recordLegacyRootStatus(provider: LegacyRootPackage, stage: LegacyRootPackage.BootStage, detail: String = "") {
+        runCatching { provider.recordBootStatus(paths, stage, detail) }
+            .onFailure { log("${provider.method.id}: cannot save root status: ${it.message}") }
+    }
 
     private val magiskOn: Boolean get() =
-        settings.magisk && engine == Engine.N64 && !recoveryMode && !lowPowerBoot &&
+        activeRootMethod == RootMethod.MAGISK && engine == Engine.N64 && !recoveryMode && !lowPowerBoot &&
             MagiskCore.info(paths.root) != null && MagiskCore.hasArm64Userland(paths.root)
 
     /** Runs a magisk command the way init's "exec" would, without letting the daemon it may start keep our pipe open. */
@@ -4370,12 +4495,8 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
     /** Before the first service: the stand-in tmpfs and the su links, "magisk --post-fs-data" (starts the daemon, merges
      * module updates, runs post-fs-data scripts), then the modules' files are copied into the tree. Never fails the boot. */
     private fun magiskPostFsData() {
+        if (!magiskOn) return
         runCatching {
-            if (!magiskOn) {
-                // switched off or removed since the last boot: put the tree back
-                if (MagiskCore.leftovers(paths.root)) { MagiskCore.deactivate(paths.root, ::log); log("magisk: off, the tree is back to stock") }
-                return
-            }
             MagiskCore.Overlay.revert(paths.root, ::log)
             MagiskCore.prepareTmp(paths.root)
             MagiskCore.linkSystem(paths.root, ::log)
@@ -4404,19 +4525,22 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
 
     /** sys.boot_completed: boot-completed.d / the modules' boot-completed.sh, and the Magisk app if it is not installed yet. */
     private fun magiskBootComplete() {
-        // The app install is queued by the import of the APK (MagiskCore.appInstallPending) and does not wait for Root to be on;
-        // the daemon's stage and the manager set-up only run with it.
-        if (engine != Engine.N64 || recoveryMode || lowPowerBoot || MagiskCore.info(paths.root) == null || !MagiskCore.hasArm64Userland(paths.root)) return
+        val info = MagiskCore.info(paths.root) ?: return
         val on = magiskOn
+        val apk = File(paths.root, MagiskCore.APK_COPY)
+
+        if (stopping || engine != Engine.N64 || recoveryMode || lowPowerBoot || !MagiskCore.hasArm64Userland(paths.root)) return
+        if (activeRootMethod != RootMethod.NONE && activeRootMethod != RootMethod.MAGISK) return
         runCatching {
+            val pending: Boolean
+
             if (on) {
                 log("magisk: boot-complete -> ${magiskExec("--boot-complete", 60_000)}")
                 if (MagiskCore.fixDbMode(paths.root)) log("magisk: magisk.db was mode 000, gave the owner access")
             }
-            val pending = MagiskCore.appInstallPending(paths.root)
-            val apk = File(paths.root, MagiskCore.APK_COPY)
+            pending = MagiskCore.appInstallPending(paths.root)
             if (pending || on) {
-                val have = guestShell("pm path ${MagiskCore.PACKAGE}", 60_000).contains("package:")
+                val have = guestShell("pm path ${info.packageName}", 60_000).contains("package:")
                 if (!apk.isFile) {
                     if (pending) { MagiskCore.clearAppInstall(paths.root); log("magisk: queued app install dropped, the APK copy is gone") }
                 } else if (pending || !have) {
@@ -4439,7 +4563,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             }
             if (on) {
                 MagiskCore.unlockTmp(paths.root)
-                magiskManagerSetup()
+                magiskManagerSetup(info.packageName)
             }
         }.onFailure { log("magisk: boot-complete stage failed: ${it.message}") }
     }
@@ -4456,9 +4580,8 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
      * "denied", write the app's uid into magisk.db as an allowed policy: the daemon reads that table whatever it
      * thinks of the manager (a request from any other app still goes through the prompt, which needs the manager).
      */
-    private fun magiskManagerSetup() {
+    private fun magiskManagerSetup(pkg: String) {
         val t = MagiskCore.TMP
-        val pkg = MagiskCore.PACKAGE
         fun sh(cmd: String, ms: Long = 30_000) = guestShell(cmd, ms).trim().replace("\n", " | ")
         val uid = sh("stat -c %u /data/data/$pkg").toIntOrNull()
         if (uid == null || uid < 10000) { log("magisk: the app's uid is unknown (\"$uid\"): is $pkg installed?"); return }

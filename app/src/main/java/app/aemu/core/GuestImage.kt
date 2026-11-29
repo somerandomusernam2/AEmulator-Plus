@@ -84,8 +84,7 @@ data class VmSettings(
     val bluetooth: Boolean = false,
     /** Debug: let SurfaceFlinger's fatal signals reach the firmware's own crash handler (tombstone in logcat) instead of the runner's short report. */
     val sfTombstone: Boolean = false,
-    /** Magisk root (arm64 guests on the native engine): the host starts the daemon at boot, see [MagiskCore]; applies at the next full VM boot. */
-    val magisk: Boolean = false,
+    val rootMethod: RootMethod = RootMethod.NONE,
     val motionSensors: Boolean = false,
     /** Run the guest without any sensors; null = automatic (on for Nougat+ Wear SDK builds, see [SensorHalApi.crashesWithHostSensors]). */
     val disableSensors: Boolean? = null,
@@ -243,7 +242,7 @@ data class VmSettings(
         .put("microphone", microphone)
         .put("bluetooth", bluetooth)
         .put("sfTombstone", sfTombstone)
-        .put("magisk", magisk)
+        .put("rootMethod", rootMethod.id)
         .put("motionSensors", motionSensors).put("disableSensors", disableSensors).put("guestNavBar", guestNavBar).put("gyroLock", gyroLock).put("hostResolution", hostResolution).put("skinResolution", skinResolution)
         .apply { if (skinId != null) put("skinId", skinId) }
         .put("skipSetupWizard", skipSetupWizard)
@@ -433,7 +432,8 @@ data class VmSettings(
                 microphone = o.optBoolean("microphone", d.microphone),
                 bluetooth = o.optBoolean("bluetooth", d.bluetooth),
                 sfTombstone = o.optBoolean("sfTombstone", d.sfTombstone),
-                magisk = o.optBoolean("magisk", d.magisk),
+                rootMethod = RootMethod.fromId(o.optString("rootMethod",
+                    if (o.optBoolean("magisk")) RootMethod.MAGISK.id else d.rootMethod.id)),
                 motionSensors = o.optBoolean("motionSensors", false),
                 disableSensors = if (o.has("disableSensors")) o.optBoolean("disableSensors") else null,
                 guestNavBar = o.optBoolean("guestNavBar", d.guestNavBar),

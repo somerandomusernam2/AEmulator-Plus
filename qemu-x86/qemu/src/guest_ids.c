@@ -64,6 +64,9 @@
 #include "user-internals.h"
 
 #include "guest_ids.h"
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <sys/un.h>
 
 typedef struct {
     uid_t ruid, euid, suid, fsuid;
@@ -127,7 +130,7 @@ static void ids_init(void)
      * ⚠️ GUEST_EUID, GUEST_EGID и GUEST_GROUPS читаются ТОЛЬКО в режиме «init
      * прошивки» (GUEST_FWINIT=1, патч 0079): без него «как прежде» строго.
      */
-    if (guest_fwinit()) {
+    if (guest_fwinit() || getenv("GUEST_CHAINSDD_SU") || getenv("GUEST_SUPERSU_VM")) {
         C.euid = C.suid = C.fsuid = env_id("GUEST_EUID", C.ruid);
         C.egid = C.sgid = C.fsgid = env_id("GUEST_EGID", C.rgid);
         C.ngroups = env_groups(C.groups, GUEST_NGROUPS);
@@ -243,6 +246,231 @@ int guest_ids_peercred(int pid, int *uid, int *gid)
 /* ⚠️ Выкладываем ПОД замком: иначе сосед прочтёт полуправку. */
 #define LEAVE() do { creds_publish_locked(); qemu_mutex_unlock(&lock); } while (0)
 
+static const char supersu_address[] = "eu.chainfire.supersu";
+
+static void supersu_socket_name(const char *scope, char *name)
+{
+    static const char hex[] = "0123456789abcdef";
+    uint64_t hash = UINT64_C(14695981039346656037);
+    size_t i;
+
+    for (i = 0; scope[i]; i++) {
+        hash ^= (unsigned char)scope[i];
+        hash *= UINT64_C(1099511628211);
+    }
+    memcpy(name, "aemu", 4);
+    for (i = 0; i < 16; i++) {
+        name[4 + i] = hex[(hash >> (60 - 4 * i)) & 15];
+    }
+}
+
+static bool supersu_socket_matches(const char *path, size_t len, const char *name)
+{
+    size_t size = sizeof supersu_address;
+
+    return len >= size && path[0] == '\0' && !memcmp(path + 1, name, size - 1) &&
+           (len == size || path[size] == '\0' || path[size] == ':');
+}
+
+void guest_ids_supersu_socket(char *name, size_t len)
+{
+    const char *scope = getenv("GUEST_SUPERSU_VM");
+
+    if (!scope || !*scope || !supersu_socket_matches(name, len, supersu_address)) {
+        return;
+    }
+    supersu_socket_name(scope, name + 1);
+    ENTER();
+    LEAVE();
+}
+
+bool guest_ids_supersu_socket_fd(int fd)
+{
+    const char *scope = getenv("GUEST_SUPERSU_VM");
+    struct sockaddr_un address;
+    socklen_t size = sizeof address;
+    size_t off = offsetof(struct sockaddr_un, sun_path);
+    char name[sizeof supersu_address - 1];
+
+    if (!scope || !*scope) {
+        return false;
+    }
+    supersu_socket_name(scope, name);
+    if (getsockname(fd, (struct sockaddr *)&address, &size) == 0 &&
+        size > off && size <= sizeof address && address.sun_family == AF_UNIX &&
+        supersu_socket_matches(address.sun_path, size - off, name)) {
+        return true;
+    }
+    size = sizeof address;
+    return getpeername(fd, (struct sockaddr *)&address, &size) == 0 &&
+           size > off && size <= sizeof address && address.sun_family == AF_UNIX &&
+           supersu_socket_matches(address.sun_path, size - off, name);
+}
+
+static bool supersu_daemon(void)
+{
+    return getenv("GUEST_SUPERSU_VM") && getenv("GUEST_SUPERSU_DAEMON") &&
+           guest_ids_geteuid() == 0;
+}
+
+bool guest_ids_supersu_request_dir(const char *path)
+{
+    static const char requests[] = "eu.chainfire.supersu/requests";
+    const char *suffix;
+
+    if (g_str_has_prefix(path, "/data/data/")) {
+        suffix = path + sizeof "/data/data/" - 1;
+    } else if (g_str_has_prefix(path, "/data/user/0/")) {
+        suffix = path + sizeof "/data/user/0/" - 1;
+    } else if (g_str_has_prefix(path, "/data/user_de/0/")) {
+        suffix = path + sizeof "/data/user_de/0/" - 1;
+    } else {
+        return false;
+    }
+    if (strncmp(suffix, requests, sizeof requests - 1) != 0) {
+        return false;
+    }
+    suffix += sizeof requests - 1;
+    while (*suffix == '/') {
+        suffix++;
+    }
+    return !*suffix && supersu_daemon();
+}
+
+static bool supersu_own_context(const char *path)
+{
+    const char *entry;
+    char *end;
+    long id;
+
+    if (g_str_has_prefix(path, "self/")) {
+        entry = path + 4;
+    } else if (g_str_has_prefix(path, "thread-self/")) {
+        entry = path + 11;
+    } else {
+        id = strtol(path, &end, 10);
+        if (end == path || id != getpid()) {
+            return false;
+        }
+        entry = end;
+    }
+    if (g_str_has_prefix(entry, "/task/")) {
+        entry += sizeof "/task/" - 1;
+        id = strtol(entry, &end, 10);
+        if (end == entry || id != syscall(SYS_gettid)) {
+            return false;
+        }
+        entry = end;
+    }
+    return !strcmp(entry, "/attr/current");
+}
+
+static int supersu_context_open(int flags)
+{
+    static const char context[] = "u:r:init:s0";
+    int fd = memfd_create("supersu-context", flags);
+
+    if (fd < 0 || (write(fd, context, sizeof context) == sizeof context &&
+                   lseek(fd, 0, SEEK_SET) == 0)) {
+        return fd;
+    }
+    close(fd);
+    return -1;
+}
+
+int guest_ids_supersu_proc_open(const char *path, int flags)
+{
+    char *end;
+    char *line = NULL;
+    size_t capacity = 0;
+    long pid;
+    int uid, gid, value, fd, written;
+    struct stat st;
+    FILE *status;
+    bool ok = true;
+
+    if ((flags & O_ACCMODE) != O_RDONLY || !g_str_has_prefix(path, "/proc/") ||
+        !supersu_daemon()) {
+        return -1;
+    }
+    flags = (flags & O_CLOEXEC) ? MFD_CLOEXEC : 0;
+    if (supersu_own_context(path + 6)) {
+        return supersu_context_open(flags);
+    }
+    pid = strtol(path + 6, &end, 10);
+    if (end == path + 6 || pid <= 0 || pid > INT_MAX || strcmp(end, "/status") ||
+        !guest_ids_peercred(pid, &uid, &gid)) {
+        return -1;
+    }
+    status = fopen(path, "re");
+    if (!status) {
+        return -1;
+    }
+    fd = fstat(fileno(status), &st) == 0 && st.st_uid == getuid()
+        ? memfd_create("supersu-status", flags) : -1;
+    while (fd >= 0 && ok && getline(&line, &capacity, status) >= 0) {
+        if (g_str_has_prefix(line, "Uid:") || g_str_has_prefix(line, "Gid:")) {
+            value = line[0] == 'U' ? uid : gid;
+            written = dprintf(fd, "%.4s\t%d\t%d\t%d\t%d\n", line, value, value, value, value);
+            ok = written > 0;
+        } else {
+            ok = write(fd, line, strlen(line)) == strlen(line);
+        }
+    }
+    if (fd >= 0 && (!ok || ferror(status) || lseek(fd, 0, SEEK_SET) != 0)) {
+        close(fd);
+        fd = -1;
+    }
+    fclose(status);
+    free(line);
+    return fd;
+}
+
+ssize_t guest_ids_supersu_app_exe(long pid, char *out, size_t cap)
+{
+    const char *scope = getenv("GUEST_SUPERSU_VM");
+    char path[48];
+    char *line = NULL;
+    const char *program;
+    size_t capacity = 0;
+    size_t root_len;
+    ssize_t count = 0;
+    struct stat runner, process;
+    FILE *maps;
+
+    if (!scope || !*scope || !supersu_daemon()) {
+        return 0;
+    }
+    snprintf(path, sizeof path, "/proc/%ld/exe", pid);
+    if (stat("/proc/self/exe", &runner) != 0 || stat(path, &process) != 0 ||
+        runner.st_dev != process.st_dev || runner.st_ino != process.st_ino) {
+        return 0;
+    }
+    snprintf(path, sizeof path, "/proc/%ld/maps", pid);
+    maps = fopen(path, "re");
+    if (!maps) {
+        return 0;
+    }
+    root_len = strlen(scope);
+    while (getline(&line, &capacity, maps) >= 0) {
+        program = strchr(line, '/');
+        if (!program || strncmp(program, scope, root_len)) {
+            continue;
+        }
+        program += root_len;
+        if (!strcmp(program, "/system/bin/app_process\n") ||
+            !strcmp(program, "/system/bin/app_process32\n") ||
+            !strcmp(program, "/system/bin/app_process64\n")) {
+            count = MIN(strlen(program) - 1, cap);
+            memcpy(out, program, count);
+            break;
+        }
+    }
+    free(line);
+    fclose(maps);
+    return count;
+}
+
 /*
  * ★ Личность для ДОЧЕРНЕГО процесса при execve (режим «init прошивки», патч 0079).
  * Строки окружения кладутся в out (по GUEST_IDS_ENV_LEN байт каждая); возвращает
@@ -283,6 +511,34 @@ int guest_ids_child_env(char out[][GUEST_IDS_ENV_LEN], int max)
     snprintf(out[n++], GUEST_IDS_ENV_LEN, "GUEST_GROUPS=%s", groups);
     qemu_mutex_unlock(&lock);
     return n;
+}
+
+int guest_ids_exec_env(char out[][GUEST_IDS_ENV_LEN], int max, const char *file)
+{
+    const char *selected = getenv("GUEST_CHAINSDD_SU");
+    const char *name = file ? strrchr(file, '/') : NULL;
+    struct stat selected_stat;
+    struct stat file_stat;
+    int count;
+    int i;
+
+    if (!guest_fwinit() && !selected && !getenv("GUEST_SUPERSU_VM")) {
+        return 0;
+    }
+    count = guest_ids_child_env(out, max);
+    if (count == 0 || !selected || !name || strcmp(name, "/su") != 0 ||
+        lstat(selected, &selected_stat) != 0 || !S_ISREG(selected_stat.st_mode) ||
+        stat(file, &file_stat) != 0 || selected_stat.st_dev != file_stat.st_dev ||
+        selected_stat.st_ino != file_stat.st_ino) {
+        return count;
+    }
+    for (i = 0; i < count; i++) {
+        if (strncmp(out[i], "GUEST_EUID=", sizeof("GUEST_EUID=") - 1) == 0) {
+            snprintf(out[i], GUEST_IDS_ENV_LEN, "GUEST_EUID=0");
+            break;
+        }
+    }
+    return count;
 }
 
 /* Эта строка окружения — из тех, что задаёт guest_ids_child_env? */

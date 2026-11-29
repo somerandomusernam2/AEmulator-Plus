@@ -27,6 +27,9 @@ class GuestRunner(
     /** set by the VM at start from [BinderGuard]: preload the binder guard into every guest program of this boot */
     @Volatile var guardArmed = false
     var sdcardHost: File? = null
+    @Volatile internal var chainsDdSu: File? = null
+    @Volatile internal var superSuQemu = false
+    private val usesLegacyRootRunner get() = chainsDdSu != null || superSuQemu
     /** user's extra qemu options from firmware settings: KEY=VALUE tokens become env vars, the rest go to qemu */
     var userQemuArgs: String = ""
 
@@ -48,7 +51,8 @@ class GuestRunner(
     val arch: GuestArch get() = img.arch
     val kernel: Kernel64 get() = Kernel64.forApi(img.api)
     val qemu: File get() = paths.nativeBin(
-        if (engine == Engine.N64) kernel.runner
+        if (usesLegacyRootRunner && arch == GuestArch.ARM) LegacyRootPackage.CHAINSDD_ARM_RUNNER
+        else if (engine == Engine.N64) kernel.runner
         // x86-32: one translator (libqemu_kk_i386.so); the 2.x mmap-base fallback is an ARM linker workaround, it has no x86 build
         else if (arch != GuestArch.ARM) arch.translator(engine)
         // pre-1.0 images only: the translator with read-implies-exec (see LegacyFirmware.PRE_RELEASE_TRANSLATOR)
@@ -68,7 +72,7 @@ class GuestRunner(
             cmd += runner.absolutePath; cmd += props.absolutePath; cmd += "30"
         }
         // (native32 runs the guest's ARM code directly on an AArch32-capable phone; an x86 guest is always translated)
-        if (arch == GuestArch.ARM && img.settings.native32 && CpuInfo.hasAArch32) {
+        if (usesDirectNative32(img)) {
             cmd += host
             cmd += argv.drop(1)
             return cmd
@@ -318,8 +322,30 @@ class GuestRunner(
         if (noTcgOpt) e["DHD_NO_TCGOPT"] = "1"
         for (t in userTokens.filter(::isEnvToken)) e[t.substringBefore('=')] = t.substringAfter('=')
         e.putAll(extra)
-        if (arch != GuestArch.ARM) archFixups(e)
+        e.remove(LegacyRootPackage.CHAINSDD_ENV)
+        e.remove(LegacyRootPackage.SUPERSU_QEMU_ENV)
+        e.remove("GUEST_SUPERSU_DAEMON")
+        chainsDdSu?.let { e[LegacyRootPackage.CHAINSDD_ENV] = it.absolutePath }
+        if (superSuQemu) {
+            e[LegacyRootPackage.SUPERSU_QEMU_ENV] = paths.root.absolutePath
+            if (extra["AEMU64_SUPERSU_CONTEXT"] == "1") e["GUEST_SUPERSU_DAEMON"] = "1"
+        }
+        if (arch != GuestArch.ARM || usesLegacyRootRunner) archFixups(e)
         return e
+    }
+
+    internal fun shellEnv(): Map<String, String> {
+        val id = "2000"
+        return env(mapOf(
+            "HOME" to "/data/local/tmp",
+            "TERM" to "dumb",
+            "DHD_UID" to id,
+            "DHD_GID" to id,
+            "GUEST_UID" to id,
+            "GUEST_GID" to id,
+            "GUEST_EUID" to id,
+            "GUEST_EGID" to id,
+        ))
     }
 
     /**
@@ -367,6 +393,9 @@ class GuestRunner(
     }
 
     companion object {
+        internal fun usesDirectNative32(img: GuestImage): Boolean =
+            img.engine != Engine.N64 && img.arch == GuestArch.ARM && img.settings.native32 && CpuInfo.hasAArch32
+
         /** PATH for an interactive/adb shell: /system/bin and /system/xbin first (the firmware's /sbin-first PATH breaks pm/am) */
         fun shellPath(path: String?): String {
             val rest = (path ?: "").split(':').filter { it.isNotEmpty() && it != "/system/bin" && it != "/system/xbin" }

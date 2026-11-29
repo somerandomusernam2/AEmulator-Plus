@@ -428,7 +428,7 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
             VmImportSection(img, resetting, { resetting = it }) { s = it }
             VmHostFileImportSection(img, resetting)
             CscImportSection(img, resetting) { resetting = it }
-            MagiskSection(img, s.magisk, resetting, { resetting = it }) { s = s.copy(magisk = it) }
+            RootSection(img.copy(settings = s), img.settings.rootMethod, resetting, { resetting = it }) { s = s.copy(rootMethod = it) }
             SettingAction(
                 title = stringResource(R.string.vm_reset_data),
                 description = stringResource(R.string.vm_reset_sub),
@@ -767,7 +767,6 @@ private fun RefreshRatePicker(s: VmSettings, set: (VmSettings) -> Unit) {
 private fun StoragePicker(s: VmSettings, set: (VmSettings) -> Unit) {
     val steps = listOf(0) + StorageSpoof.PRESETS_GB
     val idx = steps.indexOf(s.storageGb).coerceAtLeast(0)
-    var typeMenu by remember { mutableStateOf(false) }
     val type = StorageType.parse(s.storageType)
     ListItem(
         headlineContent = { Text(stringResource(R.string.vs_storage)) },
@@ -781,21 +780,45 @@ private fun StoragePicker(s: VmSettings, set: (VmSettings) -> Unit) {
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
+    SettingsChoiceRow(
+        title = stringResource(R.string.vs_storage_type),
+        description = stringResource(R.string.vs_storage_type_sub),
+        value = type,
+        options = listOf(null) + StorageType.entries,
+        label = { it?.label ?: stringResource(R.string.vs_storage_type_auto) },
+    ) { set(s.copy(storageType = it?.id.orEmpty())) }
+}
+
+@Composable
+internal fun <T> SettingsChoiceRow(
+    title: String,
+    description: String,
+    value: T,
+    options: List<T>,
+    label: @Composable (T) -> String,
+    enabled: Boolean = true,
+    select: (T) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+
     ListItem(
-        headlineContent = { Text(stringResource(R.string.vs_storage_type)) },
-        supportingContent = { Text(stringResource(R.string.vs_storage_type_sub)) },
+        headlineContent = { Text(title) },
+        supportingContent = { Text(description) },
         trailingContent = {
             Box {
-                TextButton(onClick = { typeMenu = true }) { Text(type?.label ?: stringResource(R.string.vs_storage_type_auto)) }
-                DropdownMenu(expanded = typeMenu, onDismissRequest = { typeMenu = false }) {
-                    DropdownMenuItem(text = { Text(stringResource(R.string.vs_storage_type_auto)) }, onClick = { typeMenu = false; set(s.copy(storageType = "")) })
-                    StorageType.entries.forEach { e ->
-                        DropdownMenuItem(text = { Text(e.label) }, onClick = { typeMenu = false; set(s.copy(storageType = e.id)) })
+                TextButton(onClick = { open = true }, enabled = enabled) { Text(label(value)) }
+                DropdownMenu(expanded = open && enabled, onDismissRequest = { open = false }) {
+                    options.forEach { option ->
+                        DropdownMenuItem(text = { Text(label(option)) }, onClick = {
+                            open = false
+                            select(option)
+                        })
                     }
                 }
             }
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier.fillMaxWidth(),
     )
 }
 

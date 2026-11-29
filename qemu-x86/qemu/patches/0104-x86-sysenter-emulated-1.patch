@@ -40,24 +40,36 @@ system emulation are not touched.
  #define CPU_INTERRUPT_POLL      CPU_INTERRUPT_TGT_EXT_1
 --- a/target/i386/tcg/translate.c
 +++ b/target/i386/tcg/translate.c
-@@ -5670,6 +5670,17 @@
-         s->base.is_jmp = DISAS_NORETURN;
+@@ -5671,27 +5671,8 @@
          break;
      case 0x134: /* sysenter */
-+#if defined(CONFIG_USER_ONLY) && !defined(TARGET_X86_64)
-+        /*
-+         * x86-32 linux-user: there is no kernel to enter.  Hand the
-+         * instruction to the cpu loop, which does what the Linux SYSENTER
-+         * entry does (see linux-user/i386/cpu_loop.c).  The vendor/long-mode
-+         * test below must not apply: the "max" CPU reports AMD and user mode
-+         * always runs with LMA set, which made every SYSENTER a SIGILL.
-+         */
+ #if defined(CONFIG_USER_ONLY) && !defined(TARGET_X86_64)
+-        /*
+-         * ★ x86-32 user-mode: SYSENTER as `int $0x80`. The guest's bionic has
+-         * its own copy of the kernel's __kernel_vsyscall:
+-         *     sysenter; nop x7; int $0x80; pop %ebp; pop %edx; pop %ecx; ret
+-         * and returns from SYSENTER right after the `int $0x80`.
+-         */
+-        {
+-            int skip = 0;
+-
+-            while (skip < 16 &&
+-                   translator_ldub(env, &s->base, s->pc + skip) == 0x90) {
+-                skip++;
+-            }
+-            if (translator_ldub(env, &s->base, s->pc + skip) == 0xcd &&
+-                translator_ldub(env, &s->base, s->pc + skip + 1) == 0x80) {
+-                /* the return address = after the `int $0x80` */
+-                s->pc += skip + 2;
+-                gen_interrupt(s, 0x80);
+-                break;
+-            }
+-        }
 +        gen_exception(s, EXCP_SYSENTER);
 +        break;
-+#endif
+ #endif
          /* For AMD SYSENTER is not valid in long mode */
          if (LMA(s) && env->cpuid_vendor1 != CPUID_VENDOR_INTEL_1) {
-             goto illegal_op;
 --- a/linux-user/i386/cpu_loop.c
 +++ b/linux-user/i386/cpu_loop.c
 @@ -236,6 +236,72 @@

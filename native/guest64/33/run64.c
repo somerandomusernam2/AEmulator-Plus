@@ -1252,6 +1252,7 @@ static long send_retry(long nr, const long *a0) {
 }
 
 #include "../vmount.h"
+#include "../guest_owner.h"
 #include "../tunemu.h"          // Added for AEmulator Plus (2026-11-28): emulated /dev/net/tun
 
 static long trap2_base(long nr, long *a, void *uc, char **pbp) {
@@ -1341,10 +1342,12 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
         long r = S4(nr, a[0], h1, a[2], a[3]);
         if (r == 0) {
             struct kstat *st = (struct kstat *)a[2];
-            fake_owner(st);
-            // an app's own data belongs to the app (the class loader refuses an oat directory of another owner)
             u32 own[2];
-            if (a[1] && pre(P(1), "/data/") && S4((a[3] & 0x100) ? NR_lgetxattr : NR_getxattr, h1, OWN_ATTR, own, sizeof own) == sizeof own) {
+
+            fake_owner(st);
+            if ((P(1) && pre(P(1), "/data/") &&
+                 S4((a[3] & 0x100) ? NR_lgetxattr : NR_getxattr, h1, OWN_ATTR, own, sizeof own) == sizeof own) ||
+                relative_directory_owner(a[0], h1, a[3], st, own)) {
                 st->st_uid = own[0]; st->st_gid = own[1];
             } else if (g_uid >= 10000 && st->st_uid == 0 && a[1] && (pre(P(1), "/data/data/") || pre(P(1), "/data/user/"))) {
                 st->st_uid = (u32)g_uid; st->st_gid = (u32)g_gid;
