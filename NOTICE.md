@@ -231,3 +231,30 @@ run on a device or in qemu (only the two drivers were built, not loaded in a gue
   ids equal its parent's, and the window is 5 s (child younger than 10 s) instead of 3 s (younger than 3 s). One line per wait
   (`ids-wait pid=... zygote=... steps=... ids=yes|NONE`, at most 150 a boot) goes to `dev/aemu-xattr.log` in the log bundle. Not run on
   a device or in qemu: the unmodified source was built first and is byte-identical to the shipped binary; the changed one only built.
+
+- **2026-11-30**: lock screen options and credential saving on the native engine. Two gaps, one report: "the lock screen
+  settings show only Swipe and None". (1) The picker: Settings of 10+ hides PIN, pattern and password when the device
+  declares no `android.software.secure_lock_screen` feature (`ChooseLockGenericController.isScreenLockVisible` ->
+  `LockPatternUtils.hasSecureLockScreen` -> `PackageManager.hasSystemFeature`, read once by `LockSettingsService` at its
+  start). ROMs that carry no declaration (several vendor and TV builds) showed exactly Swipe and None, on every release
+  from 10 to 17. `core/TreeFixer.kt` now writes `system/etc/permissions/aemu-secure-lock.xml` declaring the feature for
+  api 29+ and deletes it when the firmware declares it itself (a `<feature name=...>` in any etc/permissions xml of
+  system, vendor, odm, product or system_ext). 9 and below ask no such question (checked against the Settings sources of
+  5.0, 6.0, 7.1, 8.0, 9.0). (2) Saving: gatekeeperd lost its software fallback when the HAL became HIDL in 8.0, so the
+  hardware module the HIDL passthrough opens had to exist or every enroll/verify died ("Unable to open GateKeeper HAL",
+  no `android.service.gatekeeper.IGateKeeperService`, Settings throws "Failed to create gatekeeper"). 8.0 - 17 had no
+  module the loader would find: `gatekeeper.default.so` of kernel 28 (2026-11-21) is now built into every kernel from 26
+  up — `app/src/main/assets/engines/n64-{26,27,29,30,31,33,34,35,36,37}/vendor#lib{,64}#hw#gatekeeper.default.so`, the
+  same `native/guest64/28/gatekeeper_default.c` unchanged, byte-identical to the 28 pair (`sh
+  native/guest64/build-gatekeeper-zig.sh <tag>` now builds any tag; kernel 28's own pair is untouched). 6.0 - 7.1 keep
+  gatekeeperd's built-in software GateKeeper ("falling back to software GateKeeper", verified in the 6.0 gatekeeperd
+  source) and need nothing. `core/TreeFixer.kt` also sets a Treble tree's board gatekeeper modules
+  (`gatekeeper.<board>.so`, the TEE ones libhardware picks over "default" through ro.board.platform) aside in
+  `vendor/lib(64)/hw` and `odm/lib(64)/hw`, like its keystore ones, so the loader falls back to the software module.
+  5.0/5.1 are left as they are: their gatekeeper handle layout (uint32 version) and verify signature differ from 6.0's
+  and could not be verified against a reachable 5.0 source, so no module is shipped there. Known remaining gap, not
+  fixed here: a GSI tree (no firmware vendor side) has no gatekeeper HIDL service program to load any module, so
+  enroll/verify needs the engine to ship the service binary (an AOSP build, not a zig one). The Kotlin code was not
+  compiled with Gradle and nothing was run on a device or in qemu; the gatekeeper module was verified by rebuilding
+  kernel 28 from the unmodified source (byte-identical to the shipped pair) before building the new pairs.
+

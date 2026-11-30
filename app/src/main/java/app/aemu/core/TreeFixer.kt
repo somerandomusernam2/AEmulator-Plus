@@ -1604,6 +1604,16 @@ class TreeFixer(
                     if (f.renameTo(dst)) { parked++; log("${f.name}: the firmware's keystore module is set aside") }
                 }
             }
+            for (dir in listOf("vendor/lib64/hw", "vendor/lib/hw", "odm/lib64/hw", "odm/lib/hw")) {
+                File(root, dir).listFiles()?.forEach { f ->
+                    if (!f.isFile || !f.name.startsWith("gatekeeper.") || !f.name.endsWith(".so") ||
+                        f.name == "gatekeeper.default.so" || "@" in f.name || isLink(f)) return@forEach
+                    val dst = File(root, "system/.aemu-parked/${f.relativeTo(root).path.replace('/', '#')}")
+                    dst.parentFile?.mkdirs()
+                    if (dst.exists()) dst.delete()
+                    if (f.renameTo(dst)) { parked++; log("${f.name}: the board's gatekeeper module is set aside (the software one answers)") }
+                }
+            }
             log("keymaster: hw modules seen: ${seen.ifEmpty { listOf("none") }.joinToString(", ")}")
             // no HIDL keymaster impl anywhere (neither android.hardware.keymaster@3.0-impl*.so nor a vendor one): keystore
             // cannot start, and system_server dies on the first KeyStore call. Say whether the firmware's own one is only
@@ -1753,6 +1763,16 @@ class TreeFixer(
                     else -> "WifiDisplayAdapter refuses to start without it"
                 }
                 log("wifi direct: android.hardware.wifi.direct declared ($reason)")
+            } else f.delete()
+        }
+        File(root, "system/etc/permissions/aemu-secure-lock.xml").let { f ->
+            val declared = listOf("system/etc/permissions", "vendor/etc/permissions", "system/vendor/etc/permissions", "odm/etc/permissions", "product/etc/permissions", "system/product/etc/permissions", "system_ext/etc/permissions", "system/system_ext/etc/permissions").any { d ->
+                File(root, d).listFiles()?.any { g -> g.isFile && g.name != f.name && g.name.endsWith(".xml") && g.length() < 65536 &&
+                    runCatching { g.readText().contains("<feature name=\"android.software.secure_lock_screen\"") }.getOrDefault(false) } == true
+            }
+            if (img.api >= 29 && !declared) {
+                f.writeText("<permissions><feature name=\"android.software.secure_lock_screen\" /></permissions>")
+                log("secure lock: android.software.secure_lock_screen declared (Settings would hide PIN, pattern and password without it)")
             } else f.delete()
         }
         // Added for AEmulator Plus (2026-11-19). ColorOS / OxygenOS 16+ (oplus-wifi-service.jar): the constructor of
