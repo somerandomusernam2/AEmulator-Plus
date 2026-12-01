@@ -3,6 +3,7 @@ package app.aemu.core
 
 import android.content.Context
 import android.net.Uri
+import android.os.Environment
 import android.provider.DocumentsContract
 import android.system.Os
 import android.webkit.MimeTypeMap
@@ -33,7 +34,7 @@ internal class OpResult(val done: Int, val skipped: Int)
 internal class TextPreview(val lines: List<String>, val truncated: Boolean, val total: Long)
 
 /**
- * Listing, previewing, copying, renaming and deleting inside a VM's own directory (the tree the export reads from).
+ * Listing, previewing, copying (inside and out), renaming and deleting inside a VM's own directory (the tree the export reads from).
  *
  * Rules every write follows:
  *  - the same lease and idle check as export/import/reset: nothing is changed while any VM is running;
@@ -530,5 +531,24 @@ internal object VmFileOps {
     fun copyOutToTree(ctx: Context, sources: List<File>, tree: Uri, progress: (String) -> Unit): OpResult {
         val root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         return copyOut(ctx, sources, TreeSink(ctx, root), progress)
+    }
+
+    /** Name of the folder "Export" uses on the device, under Download. */
+    fun exportRootName(): String = "AEmulatorPlus"
+
+    /**
+     * The folder "Export" copies the picked items into: Download/AEmulatorPlus/<vm>. Exports of the same VM share it; a name
+     * that is already there gets a number, so nothing is overwritten. Creates the folder and returns it (needs the storage
+     * permission, see FileAccess).
+     */
+    @Suppress("DEPRECATION")
+    fun exportFolder(vmName: String): File {
+        val base = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), exportRootName())
+        if (!base.isDirectory && !base.mkdirs() && !base.isDirectory) throw IOException("Cannot create ${base.path}")
+        // the VM name is a file name here too: keep it short and free of separators
+        val safe = vmName.replace(Regex("[^\\p{L}\\p{N}._-]"), "_").trim('_', '.').take(60).ifEmpty { "VM" }
+        val dir = File(base, safe)
+        if (!dir.isDirectory && !dir.mkdir() && !dir.isDirectory) throw IOException("Cannot create ${dir.path}")
+        return dir
     }
 }

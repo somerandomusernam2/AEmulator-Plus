@@ -48,4 +48,17 @@
     <string name="vmf_result_added">Added: %1$d. A name that was taken got a number.</string>
     <string name="vmf_result_replaced">Replaced \"%1$s\".</string>
     <string name="vmf_replace_not_file">Only a regular file can be replaced.</string>
+
+    <string name="vmf_export">Export</string>
+    <string name="vmf_export_where">Where should the %1$d selected item(s) go?</string>
+    <string name="vmf_export_downloads">Downloads folder</string>
+    <string name="vmf_export_downloads_sub">Into %1$s on the device</string>
+    <string name="vmf_export_choose">Choose another folder…</string>
+    <string name="vmf_export_no_access">All-files access is off, so the Downloads folder cannot be written here. Pick a folder instead.</string>
+    <string name="vmf_working_export">Exporting…</string>
+    <string name="vmf_result_exported">Exported: %1$d</string>
+    <string name="vmf_result_exported_skipped">Exported: %1$d. Skipped: %2$d (links to outside the VM, sockets and the like).</string>
+    <string name="vmf_result_exported_to">Exported: %1$d to %2$s</string>
+    <string name="vmf_result_exported_to_skipped">Exported: %1$d to %2$s. Skipped: %3$d (links to outside the VM, sockets and the like).</string>
+    <string name="vmf_change_locked">This is part of the VM\'s own bookkeeping: it can be copied and exported, not renamed, replaced or deleted.</string>
 </resources>

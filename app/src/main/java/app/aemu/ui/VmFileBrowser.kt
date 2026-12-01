@@ -10,6 +10,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.UploadFile
@@ -209,9 +211,9 @@ private fun VmNodeRow(n: VmNode, checked: Boolean, anySelected: Boolean, where: 
 /**
  * Full-screen browser on the VM's directory: the partitions (root/system, root/data, ...) and the image files the export
  * reads from. A tap opens a folder or previews a text file; press and hold (or a tap on a file without preview) selects,
- * and the bar at the bottom then copies, renames, deletes or replaces the file from a file of the device. The search looks through the
+ * and the bar at the bottom then exports, copies, renames, replaces or deletes the file. The search looks through the
  * open folder and every folder below it. The button at the top adds files from the device to the open folder. Changes need every VM to
- * be shut down, like export and reset.
+ * be shut down, like export and reset; exporting and copying out only read, so they work while the VM runs.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -242,6 +244,9 @@ private fun VmFileBrowserDialog(img: GuestImage, onDismiss: () -> Unit) {
     // replacing a file from the device: the file to replace, then the file picked for it (confirmed before anything is written)
     var replaceTarget by remember { mutableStateOf<VmNode?>(null) }
     var replaceSource by remember { mutableStateOf<android.net.Uri?>(null) }
+    // exporting to the device: what was picked in the ask dialog, and what the system folder picker is choosing a target for
+    var exportAsk by remember { mutableStateOf<List<VmNode>?>(null) }
+    var exportSources by remember { mutableStateOf<List<File>?>(null) }
 
     LaunchedEffect(current) { selected.clear(); searching = false; query = "" }
 
@@ -275,6 +280,18 @@ private fun VmFileBrowserDialog(img: GuestImage, onDismiss: () -> Unit) {
         if (uri != null && src != null) {
             copying = null
             runOp(ctx.getString(R.string.vmf_working_copy)) { summary(VmFileOps.copyOutToTree(ctx, src, uri) { progress = it }) }
+        }
+    }
+
+    // export to a folder the system picker chose (no storage permission of our own needed)
+    val exportTo = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val src = exportSources
+        exportSources = null
+        if (uri != null && src != null) {
+            runOp(ctx.getString(R.string.vmf_working_export)) {
+                val r = VmFileOps.copyOutToTree(ctx, src, uri) { progress = it }
+                ctx.getString(if (r.skipped == 0) R.string.vmf_result_exported else R.string.vmf_result_exported_skipped, r.done, r.skipped)
+            }
         }
     }
 
@@ -420,7 +437,12 @@ private fun VmFileBrowserDialog(img: GuestImage, onDismiss: () -> Unit) {
                             }
                             TextButton(onClick = { selected.clear() }) { Text(stringResource(R.string.fb_clear)) }
                         }
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        // Actions wrap instead of scrolling sideways: with a long label ("Replace from device") a single row
+                        // pushed the last action, delete, off the screen, where it was easy to miss.
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = { exportAsk = selected.toList() }) {
+                                Icon(Icons.Rounded.SaveAlt, null, Modifier.size(18.dp)); Spacer(Modifier.size(6.dp)); Text(stringResource(R.string.vmf_export))
+                            }
                             TextButton(onClick = { copying = selected.toList(); target = null }) {
                                 Icon(Icons.Rounded.ContentCopy, null, Modifier.size(18.dp)); Spacer(Modifier.size(6.dp)); Text(stringResource(R.string.vmf_copy))
                             }
@@ -436,6 +458,9 @@ private fun VmFileBrowserDialog(img: GuestImage, onDismiss: () -> Unit) {
                                 Icon(Icons.Rounded.Delete, null, Modifier.size(18.dp), tint = c); Spacer(Modifier.size(6.dp)); Text(stringResource(R.string.delete), color = c)
                             }
                         }
+                        // why rename, replace and delete are greyed out (the VM's own bookkeeping, e.g. the root folder)
+                        if (!canChange) Text(stringResource(R.string.vmf_change_locked), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
                     }
                 }
             }
@@ -446,6 +471,7 @@ private fun VmFileBrowserDialog(img: GuestImage, onDismiss: () -> Unit) {
         val access = VmFileOps.access(vm, n.file)
         val canChange = access == VmFileOps.Access.NORMAL || access == VmFileOps.Access.CORE
         PreviewDialog(n, canChange, onDismiss = { preview = null },
+            onExport = { preview = null; exportAsk = listOf(n) },
             onCopy = { preview = null; copying = listOf(n); target = null },
             onRename = { preview = null; renaming = n },
             onReplace = { preview = null; startReplace(n) },
@@ -479,6 +505,47 @@ private fun VmFileBrowserDialog(img: GuestImage, onDismiss: () -> Unit) {
                 val files = list.map { it.file }
                 runOp(ctx.getString(R.string.vmf_working_delete)) { ctx.getString(R.string.vmf_result_deleted, VmFileOps.delete(ctx, img.id, files) { progress = it }) }
             }) { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) } },
+        )
+    }
+
+    // Export: one tap to Download/AEmulatorPlus/<vm>, or a folder of the person's choice through the system picker (that one
+    // needs no storage permission, so it is always offered).
+    exportAsk?.let { list ->
+        val files = list.map { it.file }
+        val writable = FileAccess.granted(ctx)
+        AlertDialog(
+            onDismissRequest = { exportAsk = null },
+            title = { Text(stringResource(R.string.vmf_export)) },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(stringResource(R.string.vmf_export_where, list.size))
+                TextButton(enabled = writable, modifier = Modifier.fillMaxWidth(), onClick = {
+                    exportAsk = null
+                    runOp(ctx.getString(R.string.vmf_working_export)) {
+                        val dest = VmFileOps.exportFolder(img.name)
+                        val r = VmFileOps.copyOutToDir(ctx, files, dest) { progress = it }
+                        ctx.getString(if (r.skipped == 0) R.string.vmf_result_exported_to else R.string.vmf_result_exported_to_skipped,
+                            r.done, dest.path, r.skipped)
+                    }
+                }) {
+                    Icon(Icons.Rounded.SaveAlt, null, Modifier.size(18.dp)); Spacer(Modifier.size(8.dp))
+                    Text(stringResource(R.string.vmf_export_downloads))
+                }
+                Text(stringResource(R.string.vmf_export_downloads_sub, VmFileOps.exportRootName()), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 12.dp, bottom = 6.dp))
+                TextButton(modifier = Modifier.fillMaxWidth(), onClick = {
+                    exportAsk = null
+                    exportSources = files
+                    exportTo.launch(null)
+                }) {
+                    Icon(Icons.Rounded.Folder, null, Modifier.size(18.dp)); Spacer(Modifier.size(8.dp))
+                    Text(stringResource(R.string.vmf_export_choose))
+                }
+                // no all-files access: the plain Download folder cannot be written, the system picker still can
+                if (!writable) Text(stringResource(R.string.vmf_export_no_access), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(start = 12.dp, top = 4.dp))
+            } },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { exportAsk = null }) { Text(stringResource(R.string.cancel)) } },
         )
     }
 
@@ -543,7 +610,7 @@ private fun VmFileBrowserDialog(img: GuestImage, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun PreviewDialog(node: VmNode, canChange: Boolean, onDismiss: () -> Unit, onCopy: () -> Unit, onRename: () -> Unit, onReplace: () -> Unit, onDelete: () -> Unit) {
+private fun PreviewDialog(node: VmNode, canChange: Boolean, onDismiss: () -> Unit, onExport: () -> Unit, onCopy: () -> Unit, onRename: () -> Unit, onReplace: () -> Unit, onDelete: () -> Unit) {
     val ctx = LocalContext.current
     val data by produceState<Result<TextPreview>?>(null, node.path) {
         value = withContext(Dispatchers.IO) { runCatching { VmFileOps.readPreview(node.file) } }
@@ -557,6 +624,7 @@ private fun PreviewDialog(node: VmNode, canChange: Boolean, onDismiss: () -> Uni
                         Text(node.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(Formatter.formatFileSize(ctx, node.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    IconButton(onClick = onExport) { Icon(Icons.Rounded.SaveAlt, stringResource(R.string.vmf_export)) }
                     IconButton(onClick = onCopy) { Icon(Icons.Rounded.ContentCopy, stringResource(R.string.vmf_copy)) }
                     if (canChange) {
                         if (node.isRegular && !node.isLink) IconButton(onClick = onReplace) { Icon(Icons.Rounded.SwapHoriz, stringResource(R.string.vmf_replace_from_device)) }

@@ -578,4 +578,10 @@
     <string name="vs_gl_trace_sub">在内存里保留 GPU 桥最近 16,000 次调用，含每次绘制的 GL 错误与状态，并作为 gl-trace.txt 加入日志导出。会略微拖慢渲染，平时请保持关闭。先打开渲染异常的那个界面，再导出日志。下次启动生效。</string>
     <string name="vs_folder_share">文件夹共享</string>
     <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
+    <string name="vs_sec_memory">运行内存</string>
+    <string name="vs_sec_hardware">硬件自定义</string>
+    <string name="vs_sec_os_behavior">系统行为管理</string>
+    <string name="vs_sec_debug">调试</string>
+    <string name="vs_sec_os_image">系统镜像设置</string>
+    <string name="vs_sec_input">输入设备</string>
 </resources>

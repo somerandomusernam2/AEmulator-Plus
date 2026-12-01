@@ -31,4 +31,25 @@
     <string name="vmf_bad_name">不允许使用该名称。</string>
     <string name="vmf_exists">已存在同名项目。</string>
     <string name="vmf_no_space">可用空间不足。</string>
+    <string name="vmf_add_from_device">从设备添加文件</string>
+    <string name="vmf_replace_from_device">从设备替换</string>
+    <string name="vmf_replace_confirm_title">替换文件？</string>
+    <string name="vmf_replace_confirm">要用设备上的“%2$s”替换虚拟机中的“%1$s”吗？原内容会丢失。</string>
+    <string name="vmf_working_add">正在添加…</string>
+    <string name="vmf_working_replace">正在替换…</string>
+    <string name="vmf_result_added">已添加：%1$d。重名项目已自动编号。</string>
+    <string name="vmf_result_replaced">已替换“%1$s”。</string>
+    <string name="vmf_replace_not_file">只能替换普通文件。</string>
+    <string name="vmf_export">导出</string>
+    <string name="vmf_export_where">要把选中的 %1$d 项导出到哪里？</string>
+    <string name="vmf_export_downloads">下载文件夹</string>
+    <string name="vmf_export_downloads_sub">保存到设备上的 %1$s</string>
+    <string name="vmf_export_choose">选择其他文件夹…</string>
+    <string name="vmf_export_no_access">未获得所有文件访问权限，无法写入下载文件夹。请改为选择文件夹。</string>
+    <string name="vmf_working_export">正在导出…</string>
+    <string name="vmf_result_exported">已导出：%1$d</string>
+    <string name="vmf_result_exported_skipped">已导出：%1$d。已跳过：%2$d（指向虚拟机之外的链接、套接字等）。</string>
+    <string name="vmf_result_exported_to">已导出 %1$d 项到 %2$s</string>
+    <string name="vmf_result_exported_to_skipped">已导出 %1$d 项到 %2$s。已跳过：%3$d（指向虚拟机之外的链接、套接字等）。</string>
+    <string name="vmf_change_locked">这属于虚拟机自身的内部记录：可以复制和导出，不能重命名、替换或删除。</string>
 </resources>
