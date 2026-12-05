@@ -1836,11 +1836,24 @@ class TreeFixer(
             // Declared unavailable like the face feature, FingerprintService is not started at all.
             // (consumerir, 2026-11-17: any other file that declares it, product / system_ext / a vendor fragment, is overridden as well;
             // ConsumerIrService is not started and nothing waits for an IR HAL that is not here)
-            val un = kernel.absentFeatures.filter { it.startsWith("bluetooth") || it == "fingerprint" || it == "consumerir" } +
+            val un = kernel.absentFeatures.filter { it.startsWith("bluetooth") || (it == "fingerprint" && !img.settings.fingerprint) || it == "consumerir" } +
                 (if (cecHal) listOf("hdmi.cec") else emptyList()) + (if (thread) listOf("thread_network") else emptyList()) +
                 (if (faceDead) listOf("biometrics.face") else emptyList())
             if (un.isEmpty()) f.delete()
             else f.writeText("<permissions>" + un.joinToString("") { "<unavailable-feature name=\"android.hardware.$it\" />" } + "</permissions>")
+        }
+        File(root, "system/etc/permissions/aemu-fingerprint.xml").let { f ->
+            val declared = listOf("system/etc/permissions", "vendor/etc/permissions", "system/vendor/etc/permissions", "odm/etc/permissions", "product/etc/permissions", "system_ext/etc/permissions").any { d ->
+                File(root, d).listFiles()?.any { it.isFile && it.name != f.name && it.name.endsWith(".xml") && it.length() < 65536 &&
+                    runCatching { it.readText().contains("name=\"android.hardware.fingerprint\"") && !it.readText().contains("unavailable-feature name=\"android.hardware.fingerprint\"") }.getOrDefault(false) } == true
+            }
+            if (img.settings.fingerprint && !declared) {
+                f.writeText("<permissions>\n    <feature name=\"android.hardware.fingerprint\" />\n</permissions>\n")
+                log("fingerprint: android.hardware.fingerprint declared (fingerprint emulation enabled)")
+            } else {
+                f.delete()
+                if (!img.settings.fingerprint) log("fingerprint: fingerprint emulation disabled in settings")
+            }
         }
         // Added for AEmulator Plus (2026-11-22): the telephony features, declared only while the radio is enabled in the VM
         // settings. The engine's feature list names none, so PhoneGlobals logged "not defined FEATURE_TELEPHONY", started no

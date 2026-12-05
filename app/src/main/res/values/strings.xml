@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- создано app/l10n/gen.py, правьте langs/*.py -->
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name" translatable="false">AEmulator Plus</string>
     <string name="channel_vm">Running system</string>
     <string name="vm_running">%1$s is running</string>
@@ -308,6 +308,19 @@
     <string name="vs_camera_sub">HAL1 ROMs: 640×480 preview and photos, rear/front camera. Requires permission and a full VM restart. Camera closes when AEmulator Plus is backgrounded; reopen the guest camera app. Video is recorded at 640×480.</string>
     <string name="vs_microphone">Host microphone (experimental)</string>
     <string name="vs_microphone_sub">Guest apps record from the phone microphone (voice recorder, notes). Requires permission and a full VM restart. Recording stops when AEmulator Plus is backgrounded; reopen the guest recorder app. 4.x ROMs only.</string>
+    <string name="vs_fingerprint" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Fingerprint sensor</string>
+    <string name="vs_fingerprint_sub" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Emulates a fingerprint sensor in the guest for BiometricPrompt and FingerprintManager apps.</string>
+    <string name="m_fingerprint" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Fingerprint sensor</string>
+    <string name="m_fingerprint_hint" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Simulate touching the fingerprint sensor for biometric authentication in guest apps.</string>
+    <string name="m_fingerprint_id" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Finger ID</string>
+    <string name="m_fingerprint_match" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Touch (Match)</string>
+    <string name="m_fingerprint_reject" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Touch (Reject)</string>
+    <string name="m_fingerprint_enroll" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Enroll Finger</string>
+    <string name="m_fingerprint_remove" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Clear Fingerprints</string>
+    <string name="m_fingerprint_match_sent" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Sent match touch for finger %1$d</string>
+    <string name="m_fingerprint_reject_sent" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Sent unrecognized touch event</string>
+    <string name="m_fingerprint_enrolled" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Enrolled finger %1$d</string>
+    <string name="m_fingerprint_removed" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Cleared finger %1$d</string>
     <string name="microphone_permission_denied">Microphone permission denied. Guest apps will record silence; grant permission in Android app settings and fully restart the VM to retry.</string>
     <string name="vs_sim_title">SIM cards</string>
     <string name="vs_sim_present">SIM card inserted</string>
@@ -412,6 +425,12 @@
     <string name="vs_disable_google_sub">After a full restart, disable detected Google apps, Play Store, Play services and Google account components. Keep launchers, keyboards, WebView and critical system components. Setup wizard is controlled separately. Apps that need Google services may stop working. Turning this off restores only apps disabled by this option; APKs and app data are not deleted.</string>
     <string name="m_rotate_screen">Rotate screen</string>
     <string name="m_rotate_simulated">Phone rotation simulated. Enable auto-rotate in guest Android.</string>
+    <string name="m_fold_screen" tools:ignore="MissingTranslation">Fold screen</string>
+    <string name="m_fold_title" tools:ignore="MissingTranslation">Foldable screen posture</string>
+    <string name="m_fold_unfolded" tools:ignore="MissingTranslation">Unfolded (Flat)</string>
+    <string name="m_fold_half" tools:ignore="MissingTranslation">Half-opened (Flex)</string>
+    <string name="m_fold_closed" tools:ignore="MissingTranslation">Folded (Closed)</string>
+    <string name="m_fold_simulated" tools:ignore="MissingTranslation">Foldable posture: %1$s</string>
     <string name="vm_export_system_boot">System and boot</string>
     <string name="vm_export_system">System</string>
     <string name="vm_export_system_info">Export the firmware and any available boot files together. Without this, the archive cannot create a new VM.</string>

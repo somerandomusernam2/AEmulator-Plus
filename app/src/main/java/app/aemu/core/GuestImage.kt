@@ -80,6 +80,8 @@ data class VmSettings(
     val camera: Boolean = false,
     /** Explicit host-microphone opt-in (guest app records from the phone microphone); applies at the next full VM boot. */
     val microphone: Boolean = false,
+    /** Fingerprint sensor emulation for BiometricPrompt/FingerprintManager; applies at the next full VM boot. */
+    val fingerprint: Boolean = true,
     /** Experimental host Bluetooth passthrough (scan, RFCOMM, GATT); applies at the next full VM boot. */
     val bluetooth: Boolean = false,
     /** Debug: let SurfaceFlinger's fatal signals reach the firmware's own crash handler (tombstone in logcat) instead of the runner's short report. */
@@ -257,6 +259,7 @@ data class VmSettings(
         .put("folderShare", folderShare)
         .put("camera", camera)
         .put("microphone", microphone)
+        .put("fingerprint", fingerprint)
         .put("bluetooth", bluetooth)
         .put("sfTombstone", sfTombstone)
         .put("magisk", magisk)
@@ -448,6 +451,7 @@ data class VmSettings(
                 folderShare = o.optBoolean("folderShare", d.folderShare),
                 camera = o.optBoolean("camera", d.camera),
                 microphone = o.optBoolean("microphone", d.microphone),
+                fingerprint = o.optBoolean("fingerprint", d.fingerprint),
                 bluetooth = o.optBoolean("bluetooth", d.bluetooth),
                 sfTombstone = o.optBoolean("sfTombstone", d.sfTombstone),
                 magisk = o.optBoolean("magisk", d.magisk),

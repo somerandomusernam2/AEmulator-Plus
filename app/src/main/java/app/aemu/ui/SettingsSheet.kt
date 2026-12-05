@@ -332,6 +332,9 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
             if (img.api in 14..25) {
                 Toggle(stringResource(R.string.vs_microphone), stringResource(R.string.vs_microphone_sub), s.microphone) { s = s.copy(microphone = it) }
             }
+            if (img.api >= 23) {
+                Toggle(stringResource(R.string.vs_fingerprint), stringResource(R.string.vs_fingerprint_sub), s.fingerprint) { s = s.copy(fingerprint = it) }
+            }
             if (img.api in 9..25) {
                 Toggle(stringResource(R.string.vs_bluetooth), stringResource(R.string.vs_bluetooth_sub), s.bluetooth) { s = s.copy(bluetooth = it) }
             }

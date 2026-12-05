@@ -286,6 +286,12 @@
     <string name="vs_disable_google_sub">После полного перезапуска отключить найденные приложения Google, Play Маркет, сервисы Play и компоненты аккаунта Google. Сохраняются лаунчеры, клавиатуры, WebView и важные системные компоненты. Мастер настройки управляется отдельно. Зависимые приложения могут перестать работать. Выключение опции восстановит только отключённые ею приложения; APK и данные не удаляются.</string>
     <string name="m_rotate_screen">Повернуть экран</string>
     <string name="m_rotate_simulated">Поворот телефона имитирован. Включите автоповорот в гостевом Android.</string>
+    <string name="m_fold_screen">Сложить экран</string>
+    <string name="m_fold_title">Положение складного экрана</string>
+    <string name="m_fold_unfolded">Раскрыт (плоский)</string>
+    <string name="m_fold_half">Полураскрыт (Flex)</string>
+    <string name="m_fold_closed">Сложен (закрыт)</string>
+    <string name="m_fold_simulated">Положение складного экрана: %1$s</string>
     <string name="vm_export_system_boot">Система и загрузочный раздел</string>
     <string name="vm_export_system">Система</string>
     <string name="vm_export_system_info">Сохранить систему вместе с доступными загрузочными файлами. Без системы из архива нельзя создать новую ВМ.</string>

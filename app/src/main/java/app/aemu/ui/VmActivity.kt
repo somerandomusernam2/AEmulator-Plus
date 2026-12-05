@@ -37,6 +37,7 @@ import app.aemu.core.NavControls
 import app.aemu.core.HeldNavKeys
 import app.aemu.core.VmUiPolicy
 import app.aemu.core.TrackballMotion
+import app.aemu.core.FoldState
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.verticalScroll
@@ -68,6 +69,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Gamepad
@@ -737,6 +739,21 @@ open class VmActivity : ComponentActivity() {
         else toast(getString(R.string.m_rotate_simulated))
     }
 
+    private fun simulateFold(targetState: FoldState? = null) {
+        if (!::vm.isInitialized) return
+        val newFold = vm.simulateFold(targetState)
+        if (vmTheme.skinAlt != null) {
+            skinMode = if (newFold == FoldState.FOLDED) 1 else 0
+            applyVmTheme()
+        }
+        val label = when (newFold) {
+            FoldState.UNFOLDED -> getString(R.string.m_fold_unfolded)
+            FoldState.HALF_OPENED -> getString(R.string.m_fold_half)
+            FoldState.FOLDED -> getString(R.string.m_fold_closed)
+        }
+        toast(getString(R.string.m_fold_simulated, label))
+    }
+
     private fun applyCutoutBarrier() {
         val root = vmRoot ?: return
         val inset = if (hostUi.cutoutBarrier) cutoutInsets else androidx.core.graphics.Insets.NONE
@@ -958,7 +975,7 @@ open class VmActivity : ComponentActivity() {
         }
     }
 
-    private enum class Dlg { NONE, SMS, CALL, WEA, BATTERY, ADB, SHELL, ACTIVITIES, DEVICE, THERMAL, NETDEBUG, INSTALL_APP }
+    private enum class Dlg { NONE, SMS, CALL, WEA, BATTERY, FINGERPRINT, ADB, SHELL, ACTIVITIES, DEVICE, THERMAL, NETDEBUG, INSTALL_APP }
 
     // position of the floating menu button; only lasts until the emulator is started again (see resetMenuOffset)
     private var menuOffset by mutableStateOf(Offset.Zero)
@@ -1175,6 +1192,10 @@ open class VmActivity : ComponentActivity() {
         heldNavKeys.releaseAll()
         skinMode = 1 - skinMode
         applyVmTheme()
+        if (::vm.isInitialized) {
+            val targetFold = if (skinMode == 1) FoldState.FOLDED else FoldState.UNFOLDED
+            simulateFold(targetFold)
+        }
     }
 
     /** Reads the selected VM theme: the bar follows [vmTheme]; the frame (colour or picture) and screen corners are set here. */
@@ -1549,6 +1570,35 @@ open class VmActivity : ComponentActivity() {
                             guestAsync("settings put $ns stay_on_while_plugged_in ${if (v) 7 else 0}; svc power stayon ${if (v) "true" else "false"}")
                         })
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.m_fold_title), Modifier.weight(1f))
+                        var foldOpen by remember { mutableStateOf(false) }
+                        var currentFold by remember { mutableStateOf(vm.foldState) }
+                        Box {
+                            TextButton(onClick = { foldOpen = true }) {
+                                Text(when (currentFold) {
+                                    FoldState.UNFOLDED -> stringResource(R.string.m_fold_unfolded)
+                                    FoldState.HALF_OPENED -> stringResource(R.string.m_fold_half)
+                                    FoldState.FOLDED -> stringResource(R.string.m_fold_closed)
+                                })
+                            }
+                            DropdownMenu(expanded = foldOpen, onDismissRequest = { foldOpen = false }) {
+                                FoldState.entries.forEach { e ->
+                                    DropdownMenuItem(text = {
+                                        Text(when (e) {
+                                            FoldState.UNFOLDED -> stringResource(R.string.m_fold_unfolded)
+                                            FoldState.HALF_OPENED -> stringResource(R.string.m_fold_half)
+                                            FoldState.FOLDED -> stringResource(R.string.m_fold_closed)
+                                        })
+                                    }, onClick = {
+                                        foldOpen = false
+                                        currentFold = e
+                                        simulateFold(e)
+                                    })
+                                }
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = { Button(onClick = onDone) { Text(stringResource(R.string.close)) } })
@@ -1673,6 +1723,85 @@ open class VmActivity : ComponentActivity() {
                 onDone()
             }) { Text(stringResource(R.string.m_apply)) } },
             dismissButton = { OutlinedButton(onClick = { vm.resetBattery(); onDone() }) { Text(stringResource(R.string.m_reset)) } })
+    }
+
+    @Composable
+    private fun FingerprintDialog(onDone: () -> Unit) {
+        var fingerId by remember { mutableStateOf("1") }
+        var statusMsg by remember { mutableStateOf<String?>(null) }
+        AlertDialog(onDismissRequest = onDone,
+            title = { Text(stringResource(R.string.m_fingerprint)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.m_fingerprint_hint), style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(
+                        value = fingerId,
+                        onValueChange = { fingerId = it.filter { c -> c.isDigit() } },
+                        label = { Text(stringResource(R.string.m_fingerprint_id)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                val fid = fingerId.toIntOrNull() ?: 1
+                                vm.fingerprint.touch(fid) { ok ->
+                                    runOnUiThread {
+                                        statusMsg = if (ok) getString(R.string.m_fingerprint_match_sent, fid) else getString(R.string.m_failed)
+                                    }
+                                }
+                            }
+                        ) { Text(stringResource(R.string.m_fingerprint_match)) }
+
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                vm.fingerprint.touchReject { ok ->
+                                    runOnUiThread {
+                                        statusMsg = if (ok) getString(R.string.m_fingerprint_reject_sent) else getString(R.string.m_failed)
+                                    }
+                                }
+                            }
+                        ) { Text(stringResource(R.string.m_fingerprint_reject)) }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TextButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                val fid = fingerId.toIntOrNull() ?: 1
+                                vm.fingerprint.enroll(fid) { ok ->
+                                    runOnUiThread {
+                                        statusMsg = if (ok) getString(R.string.m_fingerprint_enrolled, fid) else getString(R.string.m_failed)
+                                    }
+                                }
+                            }
+                        ) { Text(stringResource(R.string.m_fingerprint_enroll)) }
+
+                        TextButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                val fid = fingerId.toIntOrNull() ?: 1
+                                vm.fingerprint.remove(fid) { ok ->
+                                    runOnUiThread {
+                                        statusMsg = if (ok) getString(R.string.m_fingerprint_removed, fid) else getString(R.string.m_failed)
+                                    }
+                                }
+                            }
+                        ) { Text(stringResource(R.string.m_fingerprint_remove)) }
+                    }
+                    statusMsg?.let { msg ->
+                        Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            },
+            confirmButton = { Button(onClick = onDone) { Text(stringResource(R.string.close)) } })
     }
 
     private fun rebootVm(recovery: Boolean = false) {
@@ -2004,6 +2133,9 @@ open class VmActivity : ComponentActivity() {
                     if (!vm.settings.motionSensors) DropdownMenuItem(text = { Text(stringResource(R.string.m_rotate_screen)) }, leadingIcon = { Icon(Icons.Rounded.ScreenRotation, null) },
                         enabled = running && vm.img.api in 9..25 && !vm.img.sensorsOff && !vm.recoveryMode && !vm.nativeUi,
                         onClick = { menu = false; rotateScreen() })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.m_fold_screen)) }, leadingIcon = { Icon(Icons.Rounded.PhoneAndroid, null) },
+                        enabled = running && !vm.recoveryMode && !vm.nativeUi,
+                        onClick = { menu = false; simulateFold() })
                     DropdownMenuItem(text = { Text(stringResource(if (resizeMode) R.string.m_resize_done else R.string.m_resize_screen)) },
                         leadingIcon = { Icon(Icons.Rounded.AspectRatio, null) },
                         enabled = skinLayout == null, onClick = { menu = false; applyResizeMode(!resizeMode) })
@@ -2029,6 +2161,8 @@ open class VmActivity : ComponentActivity() {
                         enabled = running && vm.img.api >= 17, onClick = { menu = false; dialog = Dlg.WEA })   // CMAS exists since 4.2
                     DropdownMenuItem(text = { Text(stringResource(R.string.m_battery)) }, leadingIcon = { Icon(Icons.Rounded.BatteryStd, null) },
                         enabled = running, onClick = { menu = false; dialog = Dlg.BATTERY })   // all APIs: <17 uses the sysfs nodes + a uevent (2.3+), before 2.3 only at the next start
+                    DropdownMenuItem(text = { Text(stringResource(R.string.m_fingerprint)) }, leadingIcon = { Icon(Icons.Rounded.Fingerprint, null) },
+                        enabled = running && vm.img.api >= 23, onClick = { menu = false; dialog = Dlg.FINGERPRINT })
                     DropdownMenuItem(text = { Text(stringResource(R.string.m_install_apk)) }, leadingIcon = { Icon(Icons.Rounded.InstallMobile, null) },
                         enabled = running, onClick = { menu = false; apkPicker.launch() })
                     DropdownMenuItem(text = { Text(stringResource(R.string.m_install_app)) }, leadingIcon = { Icon(Icons.Rounded.PhoneAndroid, null) },
@@ -2089,6 +2223,7 @@ open class VmActivity : ComponentActivity() {
                 Dlg.CALL -> CallDialog { dialog = Dlg.NONE }
                 Dlg.WEA -> WeaDialog { dialog = Dlg.NONE }
                 Dlg.BATTERY -> BatteryDialog { dialog = Dlg.NONE }
+                Dlg.FINGERPRINT -> FingerprintDialog { dialog = Dlg.NONE }
                 Dlg.ADB -> AdbDialog { dialog = Dlg.NONE }
                 Dlg.SHELL -> ShellDialog { dialog = Dlg.NONE }
                 Dlg.ACTIVITIES -> ActivityLauncherDialog(vm) { dialog = Dlg.NONE }
