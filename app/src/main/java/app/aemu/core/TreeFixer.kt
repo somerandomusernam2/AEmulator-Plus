@@ -1628,12 +1628,7 @@ class TreeFixer(
         // handle layout goes in front of the firmware's default one (kept next to it as libgralloc_rom.so).
         // Qualcomm's SurfaceFlinger reads its gralloc's flags out of every layer's handle: the same way, the kernel's
         // gralloc with Qualcomm's handle layout goes in front where the firmware's SurfaceFlinger is that one.
-        val qcomSf = kernel.qcomHandles && runCatching {
-            // (a 32-bit-only firmware, e.g. a Moto E on 8.0, has only system/lib)
-            listOf("system/lib64/libsurfaceflinger.so", "system/lib/libsurfaceflinger.so").any { sf ->
-                File(root, sf).let { it.isFile && String(it.readBytes(), Charsets.ISO_8859_1).contains("ExSurfaceFlinger") }
-            }
-        }.getOrDefault(false)
+        val qcomSf = kernel.qcomHandles && isQcomSurfaceFlinger(root)
         for ((on, name) in listOf(kernel.exynosHandles to "exynos", kernel.qcomHandles to "qcom")) if (on) for (lib in listOf("lib64", "lib")) runCatching {
             // (a Treble release keeps its gralloc on the vendor side)
             val side = if (kernel.treble) "vendor" else "system"
@@ -2087,6 +2082,7 @@ class TreeFixer(
         parkSensorsHalOfPure32Treble()
         parkBoardAidlSensorsHal()
         parkBoardHidlSensorsHal()
+        parkSensorsMultihalConfig()
         parkSensorsHalWithoutImpl()
         parkBoardIrHal()
         parkBoardCameraProviderBesideEngine()
@@ -4269,6 +4265,29 @@ class TreeFixer(
         if (hwPrograms("android.hardware.sensors@1.0-service").isEmpty()) return
         val n = parkHalServices(listOf("android.hardware.sensors@2.")) { it.name.startsWith("android.hardware.sensors@1.0-service") }
         if (n > 0) log("sensors: the board's HIDL sensors multihal has no sensor hub here (QMI), the engine's sensors@1.0 serves ISensors; it is set aside ($n)")
+    }
+
+    /**
+     * Added for AEmulator Plus (2026-12-10). The engine's android.hardware.sensors@1.0-impl.so is built with AOSP
+     * MultiHal support (hardware/interfaces/sensors/1.0/default/Sensors.cpp): before falling back to
+     * hw_get_module("sensors") (which opens the engine's sensors.default.so), UseMultiHal() checks whether
+     * /vendor/etc/sensors/hals.conf or /system/etc/sensors/hals.conf exists. On Qualcomm boards that ship MultiHal
+     * (Samsung SM-G930U / msm8996 on Android 8.0), hals.conf stays in the tree and routes android.hardware.sensors@1.0-service
+     * directly to vendor libraries outside hw/ (sensors.ssc.so / qti_sensors_hal, sensors.bio.so), bypassing
+     * sensors.default.so. Without a Qualcomm sensor hub (/persist/sensors/sensors_settings, sensor1 open failed),
+     * sensors.ssc.so registers ISensors/default uninitialized and crashes with SIGSEGV (fault addr 0x58) on the first
+     * getSensorsList() call from SensorService; SensorService then aborts system_server ("Abort due to ISensors hidl
+     * service failure, detail: Status(EX_TRANSACTION_FAILED): 'DEAD_OBJECT: '.") and zygote exits with code 137.
+     * Setting hals.conf aside lets the engine's sensors@1.0-impl fall through to hw_get_module("sensors") and load
+     * sensors.default.so. Only when the engine's sensors service and sensors.default.so are in the tree.
+     */
+    private fun parkSensorsMultihalConfig() {
+        if (!kernel.treble || isPure32Tree(root) || img.arch.foreign) return
+        if (hwPrograms("android.hardware.sensors@1.0-service").isEmpty()) return
+        if (!hasSensorsDefaultModule(root)) return
+        var n = 0
+        for (f in sensorsMultihalConfigs(root)) if (parkFile(f)) n++
+        if (n > 0) log("sensors: the board's multihal config (hals.conf) routes android.hardware.sensors@1.0-impl to vendor sensor libraries instead of sensors.default.so; it is set aside ($n)")
     }
 
     /**
@@ -6788,6 +6807,12 @@ class TreeFixer(
         File(root, dir).listFiles()?.any { it.name.startsWith("hwcomposer.") && it.name.endsWith(".so") } == true
     }
 
+    /** a 64-bit hwcomposer HAL in the tree (when none is present, HWComposer::mHwc is NULL) */
+    private fun hasHwcModule64(): Boolean =
+        listOf("system/lib64/hw", "vendor/lib64/hw", "system/vendor/lib64/hw", "odm/lib64/hw").any { dir ->
+            File(root, dir).listFiles()?.any { it.name.startsWith("hwcomposer.") && it.name.endsWith(".so") } == true
+        }
+
     /**
      * AArch64 firmware (Android 10+): a library that asks for BTI but has a function that starts with a plain instruction
      * (a stub, or one this tree's patches overwrote) kills the process with SIGILL at the first PLT call into it
@@ -6851,6 +6876,18 @@ class TreeFixer(
             }
             // Eclair/Froyo: a never-drawn layer (the Launcher's all-apps RenderScript SurfaceView) is cleared to opaque black over the whole home screen
             if (img.api <= 8 && ElfPatch.skipUndrawnLayerClear(lib) > 0) log("libsurfaceflinger: a layer that was never drawn is no longer cleared to black")
+        }
+        // Added for AEmulator Plus (2026-12-09): 64-bit HWC1 SurfaceFlinger without a hwcomposer HAL (e.g. Samsung
+        // SM-G930U Nougat / msm8996): HWComposer::eventControl dereferences NULL mHwc->eventControl (+0x88) on
+        // dynamic resolution switches (event=10). Skip the call so mEventControlLock unlocks and returns cleanly.
+        val lib64 = File(root, "system/lib64/libsurfaceflinger.so")
+        if (lib64.isFile && !hasHwcModule64() && ElfPatch.skipNullHwcEventControl64(lib64, dryRun = true) > 0) {
+            // Keep the stock backup in .aemu-vintf-orig (in DeltaOta.BACKUP_DIRS) rather than .aemu-parked so
+            // the engine-file restoration pass (which treats .aemu-parked/system#lib64#libsurfaceflinger.so as a
+            // replaced engine file on kernels that do not ship SurfaceFlinger) does not revert the patch every boot.
+            backupOnce(lib64, File(root, "system/.aemu-vintf-orig/system#lib64#libsurfaceflinger.so"))
+            val n = ElfPatch.skipNullHwcEventControl64(lib64)
+            if (n > 0) log("libsurfaceflinger (64-bit): skipped $n null mHwc->eventControl call${if (n == 1) "" else "s"} (no hwcomposer module)")
         }
     }.onFailure { log("libsurfaceflinger: patch failed: ${it.message}") }
 
@@ -10175,6 +10212,31 @@ val db = settingsDb()
         fun usesGememalloc(elf: ByteArray?): Boolean =
             elf != null && String(elf, Charsets.ISO_8859_1).contains("/dev/gememalloc")
 
+        /**
+         * Added for AEmulator Plus (2026-12-08): True when a SurfaceFlinger library is Qualcomm's display-caf build
+         * (either CAF's ExSurfaceFlinger subclass or a vendor build linking libqdutils.so, such as Samsung SM-G930U /
+         * msm8996 6.0). Such builds interpret byte +0x18 of every layer's buffer handle as Qualcomm's private_handle_t::flags
+         * (PRIV_FLAGS_EXTERNAL_ONLY / PRIV_FLAGS_SECURE_DISPLAY), which collides with the default gralloc's buffer size and
+         * drops every visible layer to an empty visibleRegion (black screen after bootanim).
+         */
+        fun isQcomSurfaceFlinger(elf: ByteArray?): Boolean {
+            if (elf == null) return false
+            val text = String(elf, Charsets.ISO_8859_1)
+            return text.contains("ExSurfaceFlinger") || text.contains("libqdutils.so")
+        }
+
+        /**
+         * Checks the active SurfaceFlinger library of [root]: system/lib64/libsurfaceflinger.so on 64-bit trees, falling
+         * back to system/lib/libsurfaceflinger.so only on 32-bit-only trees (e.g. Moto E on 8.0) so an unused 32-bit
+         * firmware copy does not trigger Qualcomm gralloc wrapping when the 64-bit engine AOSP SurfaceFlinger is in use.
+         */
+        fun isQcomSurfaceFlinger(root: File): Boolean = runCatching {
+            val sf = File(root, "system/lib64/libsurfaceflinger.so").takeIf { it.isFile }
+                ?: File(root, "system/lib/libsurfaceflinger.so").takeIf { it.isFile }
+                ?: return false
+            isQcomSurfaceFlinger(sf.readBytes())
+        }.getOrDefault(false)
+
         /** GPIO numbers 0..511 get a sysfs node (MT8516 pins sit at 387 + EINTn, i.e. EINT13 = 400, EINT24 = 411). */
         private const val GPIO_STAND_IN_PINS = 512
         /** hw_module_t.id that MediaTek's AudioFlinger requests for libaudio.primary.default.so. */
@@ -10305,6 +10367,36 @@ val db = settingsDb()
             }
             return out.toList()
         }
+
+        /**
+         * Firmware sensor multihal config files (`hals.conf`) checked by AOSP's `android.hardware.sensors@1.0-impl.so`
+         * before it falls back to `hw_get_module("sensors")`. Regular files resolving to the same canonical path
+         * (e.g. when `/vendor` is a symlink to `/system/vendor`) are returned once.
+         */
+        internal fun sensorsMultihalConfigs(root: File): List<File> {
+            val paths = listOf(
+                "system/vendor/etc/sensors/hals.conf",
+                "vendor/etc/sensors/hals.conf",
+                "system/etc/sensors/hals.conf",
+                "odm/etc/sensors/hals.conf",
+                "system/odm/etc/sensors/hals.conf",
+            )
+            val seen = HashSet<String>()
+            val out = ArrayList<File>()
+            for (rel in paths) {
+                val f = File(root, rel)
+                val link = runCatching { java.nio.file.Files.isSymbolicLink(f.toPath()) }.getOrDefault(false)
+                if (!f.isFile && !link) continue
+                val key = if (link) f.path else runCatching { f.canonicalPath }.getOrDefault(f.path)
+                if (seen.add(key)) out += f
+            }
+            return out
+        }
+
+        /** True when the 64-bit `sensors.default.so` module (the engine's sensors HAL) is present in the tree. */
+        internal fun hasSensorsDefaultModule(root: File): Boolean =
+            listOf("system/lib64/hw/sensors.default.so", "vendor/lib64/hw/sensors.default.so", "system/vendor/lib64/hw/sensors.default.so")
+                .any { File(root, it).isFile }
 
         private val DBDATA_DIRS = listOf("dbdata", "dbdata/databases", "dbdata/system")
 

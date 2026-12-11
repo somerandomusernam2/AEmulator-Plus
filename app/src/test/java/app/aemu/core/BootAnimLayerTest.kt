@@ -65,4 +65,26 @@ $detail
         assertEquals(null, BootAnimLayer.coverage(BootAnimLayer.layers(stuck.replace("size=( 540, 960)", "")).last()
             .let { BootAnimLayer.Layer(it.name, "") }).covers)
     }
+
+    @Test fun samsungLayerLinesWithIdSuffixAreParsed() {
+        val samsungDump = """
+Visible layers (count = 3)
++ LayerDim 0x6fc8547000 (DimLayer(DimLayer)) id=3
+      layerStack=   0, z=   110999, pos=(-360,-640), size=(2160,3840)
++ Layer 0x6fce182000 (com.sec.android.app.SecSetupWizard/com.sec.android.app.SecSetupWizard.IntroLanguageActivity) id=16
+      layerStack=   0, z=    21005, pos=(0,0), size=(1440,2560)
++ Layer 0x6fce58e800 (StatusBar) id=13
+      layerStack=   0, z=   161000, pos=(0,0), size=(1440,  87)
+Displays (1 entries)
+"""
+        assertEquals(
+            listOf(
+                "DimLayer(DimLayer)",
+                "com.sec.android.app.SecSetupWizard/com.sec.android.app.SecSetupWizard.IntroLanguageActivity",
+                "StatusBar"
+            ),
+            BootAnimLayer.visibleLayers(samsungDump)
+        )
+        assertFalse(BootAnimLayer.topIsBootAnim(samsungDump))
+    }
 }

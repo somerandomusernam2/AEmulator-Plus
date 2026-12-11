@@ -153,7 +153,7 @@ glActiveTexture glBindTexture glDeleteTextures'''.split()
 # generated encoder, named e0_<name>
 LAZY = '''glBindBuffer glEnableVertexAttribArray glDisableVertexAttribArray'''.split()
 # the host calls its own function of the same signature (host.c)
-HOSTFN = {n: 'h_' + n for n in 'glBindFramebuffer glGetIntegerv glGetError glDeleteFramebuffers glReadBuffer glDrawBuffers glInvalidateFramebuffer glInvalidateSubFramebuffer glActiveTexture glBindTexture glTexParameteri glTexParameterf glTexParameteriv glTexParameterfv glGetTexParameteriv glGetTexParameterfv glGenerateMipmap glDeleteTextures glFramebufferTexture2D glLinkProgram glUseProgram glCopyTexImage2D glCopyTexSubImage2D glCopyTexSubImage3D glBlitFramebuffer'.split()}
+HOSTFN = {n: 'h_' + n for n in 'glBindFramebuffer glGetIntegerv glGetError glDeleteFramebuffers glReadBuffer glDrawBuffers glInvalidateFramebuffer glInvalidateSubFramebuffer glActiveTexture glBindTexture glTexParameteri glTexParameterf glTexParameteriv glTexParameterfv glGetTexParameteriv glGetTexParameterfv glGenerateMipmap glDeleteTextures glFramebufferTexture2D glLinkProgram glUseProgram glCopyTexImage2D glCopyTexSubImage2D glCopyTexSubImage3D glBlitFramebuffer glViewport'.split()}
 # entries of extensions that are core functions under another name, and hand-written extension entries
 ALIAS = {
     'glBindVertexArrayOES': 'glBindVertexArray', 'glDeleteVertexArraysOES': 'glDeleteVertexArrays',

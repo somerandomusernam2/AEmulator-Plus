@@ -335,6 +335,22 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
     private fun setStorageState(v: String) { if (img.api in 1..7) props.put(VoldStub.STATE_PROP, v) }
     var onFrame: (() -> Unit)? = null
     @Volatile var screenTiming: (() -> String)? = null
+    private val bootDisplayW get() = if (engine == Engine.GB) 480 else settings.width
+    private val bootDisplayH get() = if (engine == Engine.GB) 800 else settings.height
+    private val displayListeners = CopyOnWriteArrayList<(ActiveDisplayState) -> Unit>()
+    fun onDisplayChange(l: (ActiveDisplayState) -> Unit) { displayListeners.add(l) }
+    fun removeOnDisplayChange(l: (ActiveDisplayState) -> Unit) { displayListeners.remove(l) }
+    @Volatile private var displayMonitor: DisplayResolutionMonitor? = null
+    @Volatile var currentDisplay: ActiveDisplayState = DisplayResolutionPolicy.bootDefault(
+        if (img.engine == Engine.GB) 480 else settings.width,
+        if (img.engine == Engine.GB) 800 else settings.height,
+        settings.density,
+    )
+        private set
+    val currentWidth: Int get() = currentDisplay.logicalWidth
+    val currentHeight: Int get() = currentDisplay.logicalHeight
+    val currentDensity: Int get() = currentDisplay.densityDpi
+    fun notifyGlDisplayViewport() { displayMonitor?.onGlViewportChanged() }
     val frames = FrameBell(paths, ::log) { onFrame?.invoke() }
     private val events = EventsSink(paths, ::log)
     private val logd = LogdSink(paths, ::log)
@@ -738,10 +754,12 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             log("recovery: tracing system calls into run/recovery.trace")
             listOf("-strace", "-D", File(paths.bin, "recovery.trace").absolutePath)
         } else emptyList()
+        val recArgs = RecoveryFailStaging.consumeRecoveryArgs(paths.bin)
+        if (recArgs.isNotEmpty()) log("recovery: staged arguments: ${recArgs.joinToString(" ")}")
         val cmd = when {
-            img.arch == GuestArch.ARM && img.settings.native32 && CpuInfo.hasAArch32 && !is64 -> listOf(File(r, "sbin/recovery").absolutePath)
-            is64 -> listOf(qemu.absolutePath, "/sbin/recovery", File(r, "sbin/recovery").absolutePath)
-            else -> listOf(qemu.absolutePath, "-L", r.absolutePath, "-0", "/sbin/recovery") + trace + File(r, "sbin/recovery").absolutePath
+            img.arch == GuestArch.ARM && img.settings.native32 && CpuInfo.hasAArch32 && !is64 -> listOf(File(r, "sbin/recovery").absolutePath) + recArgs
+            is64 -> listOf(qemu.absolutePath, "/sbin/recovery", File(r, "sbin/recovery").absolutePath) + recArgs
+            else -> listOf(qemu.absolutePath, "-L", r.absolutePath, "-0", "/sbin/recovery") + trace + File(r, "sbin/recovery").absolutePath + recArgs
         }
         val pb = ProcessBuilder(cmd)
             .directory(r).redirectErrorStream(true).redirectOutput(File(paths.bin, "recovery.out"))
@@ -862,6 +880,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
 
     private fun doBoot() {
         paths.bin.mkdirs()
+        RecoveryFailStaging.cleanupOnNormalBoot(paths.root, paths.bin)
         x86Proto8AtBoot = BinderProtocol.x86Learned8(paths.bin)
         runCatching { logFile.writeText("") }
         log("image \"${img.name}\": ${img.displayVersion}, ${img.skin}, engine ${engine.title}")
@@ -1137,6 +1156,13 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             val derived = PropImports.deriveIdentity(imp.props, order)
             for ((k, v) in derived) if (k !in extraBoot) { overrides[k] = v; log("props: $k=$v (derived from the imported partition properties)") }
         }.onFailure { log("props: imports not read: ${it.message ?: it.cause?.message ?: it.javaClass.name}" + (it.cause?.let { c -> " (cause ${c.javaClass.simpleName})" } ?: "")) }
+        val avbState = AvbState.fromId(s.avbState)
+        RecoveryFailStaging.applyAvbProcCmdline(paths.root, paths.bin, avbState, img.api)
+        if (avbState.isNonGreen && img.api >= AvbState.MIN_API) {
+            val avbProps = avbState.bootProperties(img.api, isSamsungDevice())
+            for ((k, v) in avbProps) if (k !in extraBoot) overrides[k] = v
+            log("avb: verified boot state ${avbState.id} (${avbProps.entries.joinToString { "${it.key}=${it.value}" }})")
+        }
         overrides.putAll(extraBoot)
         // Added for AEmulator Plus (2026-12-02): ro.crypto.state. On a phone init's mount_all sets it ("unencrypted" / "encrypted")
         // when it mounts /data; nothing here runs mount_all, so the property stayed unset. MediaTek's /system/bin/bootanimation
@@ -1685,6 +1711,27 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         if (s.nfc && nfcSupported) nfc.serve()
         if (s.gps && gpsSupported) gps.serve()
         frames.serve()
+        displayMonitor?.stop()
+        displayMonitor = null
+        currentDisplay = DisplayResolutionPolicy.bootDefault(bootDisplayW, bootDisplayH, s.density)
+        if (engine != Engine.GB && !recoveryMode && !nativeUi && !LegacyFirmware.isPreRelease(img.release)) {
+            displayMonitor = DisplayResolutionMonitor(
+                root = paths.root,
+                bootWidth = bootDisplayW,
+                bootHeight = bootDisplayH,
+                bootDensity = s.density,
+                screenDiagonal10 = s.screenDiagonal10,
+                isBooted = { everBooted && state == State.RUNNING && !stopping && !recoveryMode && !nativeUi },
+                isStopping = { stopping },
+                guestShell = { cmd, timeout -> guestShell(cmd, timeout) },
+                setProp = { k, v -> props.put(k, v) },
+                log = ::log,
+                onChange = { next ->
+                    currentDisplay = next
+                    displayListeners.forEach { runCatching { it(next) } }
+                },
+            ).also { it.start() }
+        }
         if (s.radio) {
             if (cdmaPlan.cdma) log("radio: CDMA emulation on (" + (if (cdmaPlan.lteOnCdma) "firmware is LTE on CDMA" else "CDMA-only phone") + ")")
             else if (cdmaPlan.firmwareLteOnCdma) log("radio: firmware declares LTE on CDMA, CDMA emulation is off in settings: telephony.lteOnCdmaDevice cleared, GSM phone")
@@ -3158,6 +3205,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
 
     private fun onProp(k: String, v: String) {
         if (k == "sys.powerctl") { powerRequest(v); return }
+        displayMonitor?.onProp(k)
         if (k == "service.bootanim.exit") {
             for ((start, name) in BootMediaServices.triggers(paths.root, k, v)) onCtl(start, name)
             if (v == "1") onCtl(false, "bootanim")
@@ -3738,6 +3786,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         if (engine == Engine.N64 && kernel.webViewSingleProcess)
             runCatching { guestShell("cmd webviewupdate disable-multiprocess", 30_000) }
         TreeFixer(ctx, paths, img, ::log).noScreenSleep()
+        displayMonitor?.onBootCompleted()
         disableBrokenComponents()
         disableSharedConnectivity()
         skipInternetCheck()
@@ -3962,6 +4011,91 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
 
     fun setReportedNetworkType(tech: Int) {
         if (ril.setNetworkType(tech) && ril.modernHal && settings.sim.present) applyPreferredNetworkType()
+    }
+
+    /** True when this VM represents a Samsung firmware. */
+    fun isSamsungDevice(): Boolean =
+        FailScenarioPolicy.isSamsungDevice(img.brand, img.skin, img.model, CscImport.isSamsung(paths.root))
+
+    /** Inspects the currently open firmware to determine which real failure triggers it supports. */
+    fun failSupport(): FirmwareFailSupport = FirmwareFailInspector.inspect(
+        root = paths.root,
+        recoveryDir = RecoveryImage.dir(paths),
+        api = img.api,
+        brand = img.brand,
+        skin = img.skin,
+        model = img.model,
+        buildPropSamsung = CscImport.isSamsung(paths.root),
+        radioEnabled = settings.radio,
+        inRecovery = recoveryMode,
+        lowPowerBoot = lowPowerBoot,
+        nativeBoot = nativeBoot,
+    )
+
+    /** True while a simulated CP/modem crash is holding telephony offline. */
+    @Volatile var modemCrashed: Boolean = false
+        private set
+    private val modemCrashGen = java.util.concurrent.atomic.AtomicInteger(0)
+    private val modemListeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
+    @Volatile private var savedBasebandProp: String? = null
+
+    fun onModemCrash(listener: (Boolean) -> Unit) { modemListeners.add(listener) }
+    fun removeOnModemCrash(listener: (Boolean) -> Unit) { modemListeners.remove(listener) }
+    private fun setModemCrashed(crashed: Boolean) {
+        modemCrashed = crashed
+        modemListeners.forEach { it(crashed) }
+    }
+
+    /**
+     * Simulates a cellular processor (CP) / modem crash while the VM is running.
+     * Drops RIL connectivity (and on API 26+, terminates `aemu-radio` / `aemu-radio2` so Telephony sees Binder death).
+     * In [ModemCrashMode.SSR_RECOVER], automatically restores the modem after [FailScenarioPolicy.MODEM_SSR_RECOVER_MS].
+     */
+    fun simulateModemCrash(mode: ModemCrashMode, reason: String = "CP_CRASH") {
+        val gen = modemCrashGen.incrementAndGet()
+        setModemCrashed(true)
+        if (savedBasebandProp == null) savedBasebandProp = props.get("gsm.version.baseband")
+        runCatching { props.put("gsm.version.baseband", "") }
+        ril.simulateModemCrash(reason)
+        secondaryRil?.simulateModemCrash(reason)
+        if (img.api >= 26) {
+            for (svcName in listOf("aemu-radio", "aemu-radio2")) {
+                synchronized(procs) { procs[svcName] }?.let { p ->
+                    runCatching { p.destroyForcibly() }
+                    log("fail-sim: killed $svcName to simulate CP/modem crash")
+                }
+            }
+        }
+        log("fail-sim: modem crash triggered (${mode.id}, reason=$reason)")
+        if (mode == ModemCrashMode.SSR_RECOVER) {
+            Thread({
+                try { Thread.sleep(FailScenarioPolicy.MODEM_SSR_RECOVER_MS) } catch (_: InterruptedException) { return@Thread }
+                if (!stopping && modemCrashed && modemCrashGen.get() == gen) recoverModem()
+            }, "aemu-modem-ssr").apply { isDaemon = true }.start()
+        }
+    }
+
+    /** Recovers the emulated modem after a simulated CP crash. */
+    fun recoverModem() {
+        if (!modemCrashed) return
+        modemCrashGen.incrementAndGet()
+        setModemCrashed(false)
+        savedBasebandProp?.let { runCatching { props.put("gsm.version.baseband", it) } }
+        savedBasebandProp = null
+        ril.recoverModem()
+        secondaryRil?.recoverModem()
+        if (img.api >= 26 && !stopping && settings.radio) {
+            val plan = ctlPlan ?: runCatching { servicePlan() }.getOrDefault(emptyList())
+            for (svcName in listOf("aemu-radio", "aemu-radio2")) {
+                val def = plan.firstOrNull { it.name == svcName } ?: continue
+                if (synchronized(procs) { procs[svcName]?.isAlive != true }) {
+                    runCatching { startService(def) }
+                        .onSuccess { log("fail-sim: restarted $svcName after CP crash recovery") }
+                        .onFailure { log("fail-sim: failed to restart $svcName: ${it.message}") }
+                }
+            }
+        }
+        log("fail-sim: modem recovered")
     }
 
     private fun applyPreferredNetworkType() {
@@ -4367,7 +4501,8 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
                     // (init restarts every service that is not oneshot; a HAL that leaves when its only client, system_server, is
                     // restarted would otherwise keep the new system_server waiting for it forever)
                     val hal = name.contains("-hal-") && n < 3
-                    if (svc != null && (svc.restart || name in ALWAYS_RESTART || hal) && code != 137 && code != 143 && n < 12) {
+                    val suppressedModem = modemCrashed && (name == "aemu-radio" || name == "aemu-radio2")
+                    if (!suppressedModem && svc != null && (svc.restart || name in ALWAYS_RESTART || hal) && code != 137 && code != 143 && n < 12) {
                         restarts[name] = n + 1
                         log("service $name crashed (code $code), restarting (${n + 1}/12)")
                         runCatching { startService(svc) }
@@ -4518,6 +4653,10 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         }
         val pairs = listOf("system#bin#surfaceflinger" to "system/bin/surfaceflinger",
             "system#lib64#libsurfaceflinger.so" to "system/lib64/libsurfaceflinger.so")
+        if (pairs.none { it.first in engineFiles }) {
+            log("surfaceflinger: crashed during boot; the firmware's own SurfaceFlinger is already in use (kernel ${kernel.tag} does not ship an engine build)")
+            return false
+        }
         val missing = pairs.filter { !File(dir, it.first).isFile }.map { it.first }
         if (missing.isNotEmpty()) {
             log("surfaceflinger: crashed on the first frame, but the firmware's own copy was not kept aside (missing: ${missing.joinToString()}); cannot swap")
@@ -4801,6 +4940,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             step("nfc") { nfc.stop() }
             step("gps") { gps.stop() }
             step("motion") { motion.stop() }
+            step("displayMonitor") { displayMonitor?.stop(); displayMonitor = null }
             step("sync", 8_000) { guestRunner.run(listOf("/system/bin/sync"), 5_000) }
             step("legacyBootWatch") { stopLegacyBootWatch() }
             step("kill") { killAll() }

@@ -2,7 +2,7 @@ package app.aemu.core
 
 /** Parses `dumpsys SurfaceFlinger` to find out which layer is on top of the screen, and whether it is really drawn. */
 internal object BootAnimLayer {
-    private val layerLine = Regex("""^\+ \S+(?: 0x[0-9a-fA-F]+)? \((.+)\)\s*$""")
+    private val layerLine = Regex("""^\+ \S+(?: 0x[0-9a-fA-F]+)? \((.+)\)(?:\s+id=\d+)?\s*$""")
     private val flagsRe = Regex("""\bflags=0x([0-9a-fA-F]+)""")
     private val alphaHexRe = Regex("""\balpha=0x([0-9a-fA-F]+)""")
     private val alphaDecRe = Regex("""\balpha=([0-9]*\.[0-9]+)""")
