@@ -24,19 +24,42 @@ import java.util.zip.CRC32
  * Screenshot of the running guest from the raw framebuffer instead of `screencap`:
  *   adb pull /dev/graphics/fb0 /sdcard/Pictures/AEmulator/temp-<timestamp>-fb0.raw
  *   convert the raw pixels (RGB565 by default) to PNG, 320 dpi
- *   delete the temporary .raw, keep /sdcard/Pictures/AEmulator/<timestamp>-<VM id>.png
+ *   delete the temporary .raw, keep the PNG in the folder the machine asked for
+ *     (by default the machine's own card folder, "AEmulator/<ROM folder>/Pictures", issue #217)
  */
 object Screenshot {
-    private const val PHONE_REL = "Pictures/AEmulator"
     private const val DPI = 320
 
-    /** /sdcard/Pictures/AEmulator on the phone */
-    fun phoneDir(): File = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "AEmulator")
+    /** /sdcard/Pictures/AEmulator on the phone (where the screenshots went before the destination could be chosen) */
+    fun phoneDir(): File = picturesDir(ScreenshotDest.DEFAULT_FOLDER)
+
+    /**
+     * Added for AEmulator Plus X (2026-12-17): the folder of the phone's public Pictures a
+     * destination lives in. [rel] is the path under "Pictures", see [ScreenshotDest.picturesRelative].
+     */
+    private fun picturesDir(rel: String): File =
+        File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), rel)
+
+    /** the machine's own folder on the phone (inside the app's data directory) */
+    private fun machineDir(ctx: Context, vmId: String): File = File(VmPaths(ctx, vmId).dir, "Pictures")
+
+    /**
+     * Added for AEmulator Plus X (2026-12-17): the "Pictures" folder of the machine's card, that is
+     * "AEmulator/<ROM folder>/Pictures" in the phone's storage (issue #217). The card folder the boot
+     * chose is taken from the running machine; before the first boot the folder of the image name is
+     * used, so that the screenshots land in the same place as the card the guest will get.
+     */
+    private fun cardDir(ctx: Context, vmId: String, img: GuestImage?): File? {
+        val card = Sdcard.hostDir(VmPaths(ctx, vmId)) ?: img?.let { Sdcard.cardFolder(it) } ?: return null
+        return File(card, "Pictures")
+    }
 
     /**
      * Blocking. [fb] is the host file behind the guest's /dev/graphics/fb0, [w]×[h] the guest screen,
      * [format] 0 = RGB565, 1 = RGBA_8888/RGBX, 2 = BGRA_8888; with [pages] == 2 the file holds two pages
-     * and [page] is the one the guest drew last. Returns the phone path of the saved PNG, or null on failure.
+     * and [page] is the one the guest drew last. [dest] is the destination of the machine (see
+     * [ScreenshotDest]), [img] the machine itself, needed for the card folder. Returns the phone path
+     * of the saved PNG, or null on failure.
      */
     fun take(
         ctx: Context,
@@ -50,6 +73,8 @@ object Screenshot {
         crop: DisplayRectPx? = null,
         outW: Int = w,
         outH: Int = h,
+        dest: String = ScreenshotDest.DEFAULT,
+        img: GuestImage? = null,
     ): String? {
         if (fb == null || !fb.isFile || w <= 0 || h <= 0) return null
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
@@ -60,7 +85,7 @@ object Screenshot {
         try {
             val bpp = if (format == 0) 2 else 4
             val png = rawToPng(raw, w, h, format, bpp, if (pages >= 2) page else 0, crop, outW, outH) ?: return null
-            return save(ctx, png, name)
+            return save(ctx, vmId, png, name, dest, img)
         } finally {
             raw.delete()
         }
@@ -70,13 +95,21 @@ object Screenshot {
      * For the in-app GPU bridge (frames go straight to the SurfaceView and fb0 stays empty):
      * [bmp] is a PixelCopy of the surface. Scaled to the guest size [w]×[h] when they differ.
      */
-    fun takeBitmap(ctx: Context, vmId: String, bmp: Bitmap, w: Int, h: Int): String? {
+    fun takeBitmap(
+        ctx: Context,
+        vmId: String,
+        bmp: Bitmap,
+        w: Int,
+        h: Int,
+        dest: String = ScreenshotDest.DEFAULT,
+        img: GuestImage? = null,
+    ): String? {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val src = if (w > 0 && h > 0 && (bmp.width != w || bmp.height != h)) Bitmap.createScaledBitmap(bmp, w, h, true) else bmp
         val out = ByteArrayOutputStream()
         src.compress(Bitmap.CompressFormat.PNG, 100, out)
         if (src !== bmp) src.recycle()
-        return save(ctx, withDpi(out.toByteArray(), DPI), "$stamp-$vmId.png")
+        return save(ctx, vmId, withDpi(out.toByteArray(), DPI), "$stamp-$vmId.png", dest, img)
     }
 
     private fun pullRaw(ctx: Context, fb: File, name: String): File? {
@@ -274,17 +307,37 @@ object Screenshot {
         return png.copyOfRange(0, ihdrEnd) + chunk + png.copyOfRange(ihdrEnd, png.size)
     }
 
-    private fun save(ctx: Context, png: ByteArray, name: String): String? {
-        val shown = "/sdcard/$PHONE_REL/$name"
-        val dir = phoneDir()
+    private fun save(ctx: Context, vmId: String, png: ByteArray, name: String, dest: String, img: GuestImage?): String? {
+        val where = ScreenshotDest.normalize(dest)
+        if (where == ScreenshotDest.OFF) return null
+        // the machine's own folder: inside the app's data directory, so no permission is needed
+        if (where == ScreenshotDest.MACHINE) {
+            val dir = machineDir(ctx, vmId)
+            val dst = File(dir, name)
+            if (write(dst, dir, png)) return dst.absolutePath
+            dst.delete()
+            return null
+        }
+        // the machine's own card folder: "AEmulator/<ROM folder>/Pictures" (issue #217)
+        if (where == ScreenshotDest.DEFAULT) {
+            val card = cardDir(ctx, vmId, img)
+            if (card != null) {
+                val dst = File(card, name)
+                if (write(dst, card, png)) {
+                    scan(ctx, dst)
+                    return dst.absolutePath
+                }
+                dst.delete()
+            }
+            // no card folder (the machine has not booted yet) or it cannot be written: the phone's
+            // "Pictures/AEmulator" is the place the screenshots went to before
+        }
+        val rel = ScreenshotDest.picturesRelative(where) ?: ScreenshotDest.DEFAULT_FOLDER
+        val shown = "/sdcard/Pictures/$rel/$name"
+        val dir = picturesDir(rel)
         val dst = File(dir, name)
-        val direct = runCatching {
-            if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) error("cannot create ${dir.absolutePath}")
-            dst.writeBytes(png)
-            if (dst.length() != png.size.toLong()) error("short write")
-        }.isSuccess
-        if (direct) {
-            MediaScannerConnection.scanFile(ctx, arrayOf(dst.absolutePath), arrayOf("image/png"), null)
+        if (write(dst, dir, png)) {
+            scan(ctx, dst)
             return shown
         }
         dst.delete()
@@ -293,7 +346,7 @@ object Screenshot {
             val cv = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                 put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, PHONE_REL)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/$rel")
             }
             val uri = runCatching { ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv) }.getOrNull() ?: return null
             val wrote = runCatching { ctx.contentResolver.openOutputStream(uri)!!.use { it.write(png) } }.isSuccess
@@ -301,5 +354,17 @@ object Screenshot {
             return shown
         }
         return null
+    }
+
+    /** writes [png] into [dir] as [dst]; the folder is made when it is not there yet */
+    private fun write(dst: File, dir: File, png: ByteArray): Boolean = runCatching {
+        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) error("cannot create ${dir.absolutePath}")
+        dst.writeBytes(png)
+        if (dst.length() != png.size.toLong()) error("short write")
+    }.isSuccess
+
+    /** lets the gallery of the phone see the new file */
+    private fun scan(ctx: Context, dst: File) {
+        runCatching { MediaScannerConnection.scanFile(ctx, arrayOf(dst.absolutePath), arrayOf("image/png"), null) }
     }
 }
