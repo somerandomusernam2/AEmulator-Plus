@@ -625,3 +625,27 @@ The fixed floating pad of the generic Gamepad input method is replaced by full-s
 `WifiStub.watch()` called `getClass()` on an `IBinder` in a log line. javac emitted `invoke-interface IBinder.getClass`: Dalvik threw
 NoSuchMethodError the first time and segfaulted the second, "wifi" died, and every `WifiManager` user crashed with a
 NullPointerException (Android 4.2.2 TouchWiz: Settings, Dropbox, AllShare). The call is removed and `aemu-wifi.jar` rebuilt.
+
+## 2026-12-17: the `faccessat` fallback of the native engine (Samsung Android 16, upstream issue #250)
+
+Upstream issue #250 (Samsung SM-A266B, One UI 8.5, Android 16): `libeffectsconfig` looks for `audio_effects.xml` with
+`access(path, R_OK)`, the runner translates the guest's path into the image root on the host, where the phone's kernel
+answers the probe with `EACCES` / `ENOENT` although `openat()` serves the file. `audioserver` aborts ("Failed to load XML
+effect configuration"), `system_server` is watchdog-killed and zygote restarts in a loop.
+
+- **The fix is already in this tree, in every runner.** `native/guest64/<api>/run64.c` (all sixteen releases, 21 to 37)
+  answers a read / execute probe that failed with `EACCES` or `ENOENT` under the image root by opening the file
+  (`access_by_open()`), and keeps the kernel's error for a file the image does not have, for a write probe and for an
+  execute probe of a file without an execute bit. The rule, the two helpers (`access_by_open`, `maps_root_at`, plus
+  `xok_by_mode` on 17) and the syscall numbers are byte for byte the same in every profile.
+- **The shipped binaries carry it.** All sixteen `app/src/main/jniLibs/arm64-v8a/libaemu64_<api>.so` were rebuilt from the
+  source of this tree with `sh native/guest64/build-zig.sh <api>` and came out byte for byte identical to the committed
+  ones (`sha256`), so the runner that runs on the phone is the runner that was read. No rebuild was needed.
+- **`native/guest64/tests/faccessat_test.{c,sh}` (new).** A host test (x86-64, real files) of the fallback: the helpers and
+  the decision are cut out of `run64.c` itself, so the test follows the source. It answers with `EACCES` and with `ENOENT`
+  (the case of #250), keeps the kernel's error for a file the image does not have, for a write probe and for an execute
+  probe of a file without an execute bit, and leaves a path outside the image root to the kernel. It fails on a runner
+  whose fallback does not answer the `ENOENT` probe, which was checked by reverting the decision in a copy of the tree.
+- Checked: the test passes for all sixteen releases, `sh native/guest64/tests/vmount_test.sh 37` still passes, and
+  `native/guest64/tests/kfeat_test.c` still compiles with zig. Not run on a device: the Android 16 image of #250 was not
+  booted here, so the fix itself is taken from the upstream source and not measured on the firmware.
