@@ -208,6 +208,7 @@ import app.aemu.core.BluetoothPermissions
 import app.aemu.core.Engine
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.BugReport
+import app.aemu.core.GuestLockScreen
 import app.aemu.core.GuestLog
 import app.aemu.core.GuestVm
 import app.aemu.core.NetworkType
@@ -1544,7 +1545,7 @@ open class VmActivity : ComponentActivity() {
         thread { runCatching { app.aemu.core.Screenshot.thumbnailFromFb(dir, fb, g.w, g.h, fmt, pages, page, crop) } }
     }
 
-    /** raw fb0 → PNG in /sdcard/Pictures/AEmulator (see core/Screenshot.kt) */
+    /** raw fb0 → PNG in the folder the machine asked for (see core/Screenshot.kt) */
     private fun screenshot() {
         val g = guest
         val vmId = vm.img.id
@@ -1559,7 +1560,7 @@ open class VmActivity : ComponentActivity() {
                 copyGpuFrame(bmp, h) { ok ->
                     thread {
                         val saved = if (ok)
-                            runCatching { app.aemu.core.Screenshot.takeBitmap(this, vmId, bmp, dw, dh) }.getOrNull() else null
+                            runCatching { app.aemu.core.Screenshot.takeBitmap(this, vmId, bmp, dw, dh, vm.img.settings.screenshotDir, vm.img) }.getOrNull() else null
                         bmp.recycle()
                         toast(if (saved != null) getString(R.string.m_screenshot_saved, saved) else getString(R.string.m_failed))
                     }
@@ -1569,7 +1570,7 @@ open class VmActivity : ComponentActivity() {
         }
         val crop = g.cropRectPx
         thread {
-            val saved = runCatching { app.aemu.core.Screenshot.take(this, vmId, g.fb, g.w, g.h, fmt, g.pages, g.shownPage, crop, dw, dh) }.getOrNull()
+            val saved = runCatching { app.aemu.core.Screenshot.take(this, vmId, g.fb, g.w, g.h, fmt, g.pages, g.shownPage, crop, dw, dh, vm.img.settings.screenshotDir, vm.img) }.getOrNull()
             toast(if (saved != null) getString(R.string.m_screenshot_saved, saved) else getString(R.string.m_failed))
         }
     }
@@ -2166,6 +2167,7 @@ open class VmActivity : ComponentActivity() {
     private fun FingerprintDialog(onDone: () -> Unit) {
         var fingerId by remember { mutableStateOf("1") }
         var statusMsg by remember { mutableStateOf<String?>(null) }
+        var lockPin by remember { mutableStateOf("") }
         AlertDialog(onDismissRequest = onDone,
             title = {
                 VmDialogWindowConfig()
@@ -2235,6 +2237,50 @@ open class VmActivity : ComponentActivity() {
                                 }
                             }
                         ) { Text(stringResource(R.string.m_fingerprint_remove)) }
+                    }
+                    // Added for AEmulator Plus X, 2026-12-17: the lock screen the guest asks for
+                    // before it uses a fingerprint sensor (issue #212 of the upstream project).
+                    if (GuestLockScreen.fingerprintSupported(vm.img.api)) {
+                        HorizontalDivider()
+                        Text(
+                            stringResource(R.string.m_fingerprint_lock_hint),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        OutlinedTextField(
+                            value = lockPin,
+                            onValueChange = { lockPin = it.filter { c -> c.isDigit() }.take(GuestLockScreen.MAX_PIN) },
+                            label = { Text(stringResource(R.string.m_fingerprint_lock_pin)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TextButton(
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    vm.fingerprint.setPin(lockPin) { ok ->
+                                        runOnUiThread {
+                                            statusMsg = if (ok) getString(R.string.m_fingerprint_lock_set)
+                                            else getString(R.string.m_fingerprint_lock_failed)
+                                        }
+                                    }
+                                }
+                            ) { Text(stringResource(R.string.m_fingerprint_lock_set)) }
+
+                            TextButton(
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    vm.fingerprint.clearPin(lockPin) { ok ->
+                                        runOnUiThread {
+                                            statusMsg = if (ok) getString(R.string.m_fingerprint_lock_cleared)
+                                            else getString(R.string.m_fingerprint_lock_failed)
+                                        }
+                                    }
+                                }
+                            ) { Text(stringResource(R.string.m_fingerprint_lock_clear)) }
+                        }
                     }
                     statusMsg?.let { msg ->
                         Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
@@ -2694,7 +2740,9 @@ open class VmActivity : ComponentActivity() {
                             onClick = { guest.fbMode = (guest.fbMode + 1) % 4; fbModeShown = guest.fbMode; menu = false })
                     }
                     DropdownMenuItem(text = { Text(stringResource(R.string.m_screenshot)) }, leadingIcon = { Icon(Icons.Rounded.Screenshot, null) },
-                        enabled = canCapture, onClick = { menu = false; screenshot() })
+                        // Added for AEmulator Plus X (2026-12-17): with "do not save" as the destination there is nothing to take
+                        enabled = canCapture && !app.aemu.core.ScreenshotDest.isOff(vm.img.settings.screenshotDir),
+                        onClick = { menu = false; screenshot() })
                     DropdownMenuItem(text = { Text(stringResource(if (vncOn) R.string.m_vnc_stop else R.string.m_vnc)) },
                         leadingIcon = { Icon(Icons.Rounded.Cast, null) },
                         enabled = running || vncOn, onClick = { menu = false; toggleVnc() })

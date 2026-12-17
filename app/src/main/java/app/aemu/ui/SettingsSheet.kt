@@ -227,6 +227,7 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
                     s = if (sized) VmThemes.withSkinResolution(ctx, next.copy(skinResolution = true), skinFirmwareDensity) else next
                 })
                 VmSplashSetting(img.id, s.splash, img.settings.splash) { s = s.copy(splash = it) }
+                VmScreenshotSetting(s.screenshotDir, app.aemu.core.Sdcard.cardFolderName(img)) { s = s.copy(screenshotDir = it) }
                 Spacer(Modifier.height(8.dp))
                 if (s.legacyEngine && img.api < 14) {
                     Text(stringResource(R.string.vs_fixed_2x), style = MaterialTheme.typography.bodyMedium)

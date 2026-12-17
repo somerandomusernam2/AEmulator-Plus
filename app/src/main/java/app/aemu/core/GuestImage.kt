@@ -149,6 +149,13 @@ data class VmSettings(
     val skinResolution: Boolean = false,
     /** Splash screen: "" = the app settings' default, "none", or a picture in the machine's folder (see [SplashScreens]). */
     val splash: String = "",
+    /**
+     * Added for AEmulator Plus X (2026-12-17): where the screenshots of this machine are saved (see [ScreenshotDest]).
+     * "" = the machine's own card folder ("AEmulator/<name> (<id>)/Pictures"), "none" = not saved,
+     * "machine" = the machine's own folder inside the app, "public" = the phone's "Pictures/AEmulator",
+     * anything else = a folder under the phone's "Pictures".
+     */
+    val screenshotDir: String = ScreenshotDest.DEFAULT,
     /** Size the VM display at exact 1:1 physical pixels (from width x height) when it fits in the window, shrinking proportionally if smaller space is available. */
     val scale1x: Boolean = false,
     val skipSetupWizard: Boolean = false,
@@ -341,7 +348,7 @@ data class VmSettings(
         .put("hwCodec", hwCodec)
         .put("sfTombstone", sfTombstone)
         .put("rootMethod", rootMethod.id)
-        .put("motionSensors", motionSensors).put("disableSensors", disableSensors).put("guestNavBar", guestNavBar).put("gyroLock", gyroLock).put("hostResolution", hostResolution).put("skinResolution", skinResolution).put("splash", splash).put("scale1x", scale1x)
+        .put("motionSensors", motionSensors).put("disableSensors", disableSensors).put("guestNavBar", guestNavBar).put("gyroLock", gyroLock).put("hostResolution", hostResolution).put("skinResolution", skinResolution).put("splash", splash).put("screenshotDir", ScreenshotDest.normalize(screenshotDir)).put("scale1x", scale1x)
         .apply { if (skinId != null) put("skinId", skinId) }
         .put("skipSetupWizard", skipSetupWizard)
         .put("disableGoogleApps", disableGoogleApps)
@@ -645,6 +652,7 @@ data class VmSettings(
                 skinId = o.optString("skinId", "").trim().takeIf { it.isNotEmpty() && it.length <= 80 },
                 skinResolution = o.optBoolean("skinResolution", false),
                 splash = o.optString("splash", "").takeIf { it == SplashScreens.NONE || SplashScreens.isOwnFile(it) }.orEmpty(),
+                screenshotDir = ScreenshotDest.normalize(o.optString("screenshotDir", d.screenshotDir)),
                 scale1x = o.optBoolean("scale1x", false),
                 skipSetupWizard = o.optBoolean("skipSetupWizard", d.skipSetupWizard),
                 disableGoogleApps = o.optBoolean("disableGoogleApps", false),

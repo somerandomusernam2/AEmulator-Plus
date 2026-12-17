@@ -407,6 +407,13 @@
     <string name="m_fingerprint_match_sent" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Sent match touch for finger %1$d</string>
     <string name="m_fingerprint_reject_sent" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Sent unrecognized touch event</string>
     <string name="m_fingerprint_enrolled" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Enrolled finger %1$d</string>
+    <string name="m_fingerprint_lock_hint" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">A fingerprint sensor is only used when the system has a screen lock. Set a PIN here, then the guest will accept a touch as a match.</string>
+    <string name="m_fingerprint_lock_pin" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Screen lock PIN</string>
+    <string name="m_fingerprint_lock_set" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Set the PIN</string>
+    <string name="m_fingerprint_lock_clear" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Clear the PIN</string>
+    <string name="m_fingerprint_lock_cleared" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">The screen lock was cleared</string>
+    <string name="m_fingerprint_lock_set_ok" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">The screen lock PIN was set</string>
+    <string name="m_fingerprint_lock_failed" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">The screen lock could not be changed</string>
     <string name="m_fingerprint_removed" tools:ignore="MissingTranslation" xmlns:tools="http://schemas.android.com/tools">Cleared finger %1$d</string>
     <string name="microphone_permission_denied">Microphone permission denied. Guest apps will record silence; grant permission in Android app settings and fully restart the VM to retry.</string>
     <string name="vs_sim_title">SIM cards</string>
