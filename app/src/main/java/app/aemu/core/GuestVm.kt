@@ -5267,6 +5267,15 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
                             // Added for AEmulator Plus (2026-12-14): system_server dumped by the ANR handler ended itself with status 1 (see
                             // DumpDeathPolicy). More specific causes below still win, because they are assigned after this line.
                             if (code == 137) DumpDeathPolicy.pid(guestLogText(1_500_000L))?.let { failure = Msg(DumpDeathPolicy.message(it)) }
+                            // Added for AEmulator Plus (2026-12-17): Android's own Watchdog killed system_server (its main thread was too
+                            // slow), and the zygote killed itself afterwards, so 137 is the end of that chain (see WatchdogDeathPolicy).
+                            // The place the main thread was stuck in is what the guest has to answer faster, so it is named here. This
+                            // one is set before the native crash below, which is the nearer cause and therefore wins over it.
+                            if (code == 137) WatchdogDeathPolicy.message(guestLogText(2_000_000L))?.let { failure = Msg(it) }
+                            // Added for AEmulator Plus (2026-12-17): system_server died with a native signal (SIGSEGV and the like) and the
+                            // zygote killed itself afterwards, so 137 is the end of the chain (see NativeCrashPolicy). Without this the
+                            // exit code was reported as "SIGKILL (cause not established)", which hides the crash that killed the system.
+                            if (code == 137) NativeCrashPolicy.message(guestLogText(2_000_000L))?.let { failure = Msg(it) }
                             // zygote kills itself with SIGKILL when system_server dies, so 137 is only the end of the chain
                             if (heapAbort)
                                 failure = Msg("system_server aborted: its garbage collector found a corrupt heap (GC tried to mark invalid reference). This firmware's boot image was built without a read barrier but the guest runs the concurrent-copying collector; zygote exited with 137 as a result. See the first \"Runtime aborting\" in the guest log")
