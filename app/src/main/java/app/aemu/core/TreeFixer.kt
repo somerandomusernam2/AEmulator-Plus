@@ -7365,13 +7365,10 @@ class TreeFixer(
      * чтобы её внутренние проверки вернули «успех»: ответ получится честный.
      */
     /** Names of the platform-check entry points across libmtk_drvb.so versions (older ones: mtk_drvb_do_check / sec_drv_base_check). */
-    internal fun drvbCheckName(n: String): Boolean =
-        n in setOf("mtk_drvb_basechk", "platform_init", "platform_advchk", "drvb_ext_input") ||
-            n.startsWith("mtk_drvb_") && (n.contains("check") || n.contains("chk")) ||
-            n.startsWith("sec_drv_base_check") || n.startsWith("drvb_") && (n.contains("check") || n.contains("chk"))
+    internal fun drvbCheckName(n: String): Boolean = MtkDrvbPolicy.checkName(n)
 
     /** The routines that wreck the calling process when the check fails (named "crash" or "crack" depending on the version). */
-    internal fun drvbCrashName(n: String): Boolean = n.startsWith("drvb_crash") || n == "drvb_crack_heap"
+    internal fun drvbCrashName(n: String): Boolean = MtkDrvbPolicy.crashName(n)
 
     private fun vendorChecks() = runCatching {
         val drvb = File(root, "system/lib/libmtk_drvb.so")
@@ -7389,15 +7386,36 @@ class TreeFixer(
         // on purpose; the lock screen (system_server) runs A3M, so system_server died with SIGSEGV ~10 s after the keyguard
         // appeared, zygote followed (exit 137) and the guest rebooted in a loop. Logcat: "[libdrvb.so]sec_drv_base_check: platform is
         // invalid (not MTK)" then "[libdrvb.a]drvb_crash_heap". Make the crash routine a no-op wherever the symbol is visible.
+        //
+        // Added for AEmulator Plus (2026-12-17): on Android 5.0+ the check is not in libmtk_drvb.so at all. The Masstel N660s
+        // (MT6735, Android 6.0) carries it in libnativecheck-jni.so and reaches it from the DRM plug-in ("This is not an MTK
+        // platform!"): drmserver died in its Binder_1 thread at 0xddeeaadd, system_server died with it and zygote exited with
+        // 137. The libraries that carry the check are looked at in every directory they live in, and the check's own entry
+        // points are stubbed there as well (they are local symbols of a stripped library, so most often there is nothing to
+        // stub; the libraries that carry the check are named in the log, so the next run says what is there).
         var crashFns = 0
-        for (dir in listOf("system/lib", "vendor/lib")) {
+        var checkFns = 0
+        val carriers = ArrayList<String>()
+        for (dir in MtkDrvbPolicy.DIRECTORIES) {
             File(root, dir).listFiles()?.forEach { f ->
                 if (f.isFile && f.name.endsWith(".so") && !java.nio.file.Files.isSymbolicLink(f.toPath()) && f.name != "libmtk_drvb.so") {
                     crashFns += ElfPatch.returnZeroMatching(f, includeSymtab = true) { drvbCrashName(it) }
+                    if (f.name in MtkDrvbPolicy.LIBRARIES || MtkDrvbPolicy.carriesCheck(f)) {
+                        checkFns += ElfPatch.returnZeroMatching(f, includeSymtab = true) { MtkDrvbPolicy.patternCheckName(it) }
+                        if (MtkDrvbPolicy.carriesCheck(f)) {
+                            val names = MtkDrvbPolicy.names(f)
+                            carriers.add("${dir}/${f.name}" +
+                                (if (names.isEmpty()) " (no DRVB symbol in the table)" else " (${names.joinToString(", ")})"))
+                        }
+                    }
                 }
             }
         }
         if (crashFns > 0) log("MediaTek DRVB: crash routine disabled ($crashFns func.)")
+        if (checkFns > 0) log("MediaTek DRVB: platform check stubbed ($checkFns func.)")
+        if (carriers.isNotEmpty())
+            log("MediaTek DRVB: the check is in ${carriers.joinToString("; ")}; a stripped library keeps its functions out of the " +
+                "symbol table, so they cannot be patched by name")
     }.onFailure { log("MediaTek DRVB: failed: ${it.message}") }
 
     /**
