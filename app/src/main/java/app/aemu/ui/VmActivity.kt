@@ -85,7 +85,10 @@ import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -2113,15 +2116,18 @@ open class VmActivity : ComponentActivity() {
             confirmButton = { Button(onClick = onDone) { Text(stringResource(R.string.close)) } })
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     private fun BatteryDialog(onDone: () -> Unit) {
         var following by remember { mutableStateOf(vm.hostBatteryFollowing) }
         var level by remember { mutableStateOf(vm.hostBatteryLevel.toFloat()) }
         var charging by remember { mutableStateOf(vm.hostBatteryCharging) }
+        var wireless by remember { mutableStateOf(vm.hostBatteryWireless && vm.img.api >= 17) }
         LaunchedEffect(following) {
             if (following) while (true) {
                 level = vm.hostBatteryLevel.toFloat()
                 charging = vm.hostBatteryCharging
+                wireless = vm.hostBatteryWireless && vm.img.api >= 17
                 delay(500)
             }
         }
@@ -2143,6 +2149,35 @@ open class VmActivity : ComponentActivity() {
                             color = if (following) dim else Color.Unspecified)
                         Switch(charging, { charging = it }, enabled = !following)
                     }
+                    Text(
+                        stringResource(R.string.m_charging_type),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (following || !charging) dim else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        FilterChip(
+                            selected = !wireless,
+                            onClick = { wireless = false },
+                            enabled = !following && charging,
+                            label = { Text(stringResource(R.string.m_charging_wired)) },
+                        )
+                        FilterChip(
+                            selected = wireless,
+                            onClick = { wireless = true },
+                            enabled = !following && charging && vm.img.api >= 17,
+                            label = { Text(stringResource(R.string.m_charging_wireless)) },
+                        )
+                    }
+                    if (vm.img.api < 17) Text(
+                        stringResource(R.string.m_battery_wireless_old_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(stringResource(R.string.m_host_battery), Modifier.weight(1f))
                         Switch(following, { on ->
@@ -2156,7 +2191,7 @@ open class VmActivity : ComponentActivity() {
                 }
             },
             confirmButton = { Button(onClick = {
-                if (!following) vm.setManualBattery(level.toInt(), charging)
+                if (!following) vm.setManualBattery(level.toInt(), charging, wireless)
                 onDone()
             }) { Text(stringResource(R.string.m_apply)) } },
             dismissButton = { OutlinedButton(onClick = { vm.resetBattery(); onDone() }) { Text(stringResource(R.string.m_reset)) } })

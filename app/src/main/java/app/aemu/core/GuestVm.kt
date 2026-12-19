@@ -297,12 +297,14 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             check(result.first == 0) { "Guest battery update failed: ${result.first}" }
         }, ::log, BatterySpoof.of(settings).takeIf { it.active })
     @Volatile private var hostBatteryDefault = settings.hostBattery
-    fun setManualBattery(percent: Int, charging: Boolean) = battery.applyManual(percent, charging)
+    fun setManualBattery(percent: Int, charging: Boolean, wireless: Boolean = false) =
+        battery.applyManual(percent, charging, wireless)
     fun resetBattery() = battery.reset(hostBatteryDefault)
     fun setHostBatteryFollowing(enabled: Boolean) { hostBatteryDefault = enabled; battery.setFollowing(enabled) }
     val hostBatteryFollowing get() = battery.following
-    val hostBatteryLevel get() = battery.latest?.percent ?: 80
-    val hostBatteryCharging get() = battery.latest?.status in listOf(2, 5)
+    val hostBatteryLevel get() = battery.current?.percent ?: 80
+    val hostBatteryCharging get() = battery.current?.status in listOf(2, 5)
+    val hostBatteryWireless get() = battery.current?.wireless == true
     private var folderShare: FolderShare? = null
     private val motion = MotionBridge(ctx, paths, { img.api in 9..25 && engine != Engine.N64 && !recoveryMode && !nativeUi }, { settings.motionSensors }, { settings.gyroLock }, ::log)
     fun motionVisible(visible: Boolean) { motion.visible(visible) }
@@ -4887,7 +4889,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         // Gecko of 1.0-1.3 knows GPRS to HSPA; the CDMA and LTE types of the setting have no Gonk counterpart
         val tech = when (settings.networkType) {
             GeckoModem.TECH_GPRS, GeckoModem.TECH_EDGE, GeckoModem.TECH_UMTS, GeckoModem.TECH_HSDPA, GeckoModem.TECH_HSPA -> settings.networkType
-            10, 14, 15 -> GeckoModem.TECH_HSPA
+            10, 14, 15, NetworkType.NR_NSA, NetworkType.NR_SA, NetworkType.NR_NSA_MMWAVE, NetworkType.NR_SA_MMWAVE -> GeckoModem.TECH_HSPA
             else -> GeckoModem.TECH_EDGE
         }
         val modem = GeckoModem(id, quirks, ::log, if (sim.present) GeckoModem.SimState.READY else GeckoModem.SimState.ABSENT, tech)
@@ -5020,20 +5022,24 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             props.get("gsm.sim.state").orEmpty().substringBefore(',') in setOf("LOADED", "READY")
         }
         val carrierDefaults = listOf(
-            "force_home_network_bool" to "true",
-            "data_warning_threshold_bytes_long" to "-2",
-            "data_limit_threshold_bytes_long" to "-2",
-            "hide_preferred_network_type_bool" to "false",
-            "prefer_2g_bool" to "true",
-            "prefer_3g_visibility_bool" to "true",
-            "lte_enabled_bool" to "true",
-            "carrier_nr_availabilities_int_array" to "1",
+            "force_home_network_bool" to listOf("true"),
+            "data_warning_threshold_bytes_long" to listOf("-2"),
+            "data_limit_threshold_bytes_long" to listOf("-2"),
+            "hide_preferred_network_type_bool" to listOf("false"),
+            "prefer_2g_bool" to listOf("true"),
+            "prefer_3g_visibility_bool" to listOf("true"),
+            "lte_enabled_bool" to listOf("true"),
+            "carrier_nr_availabilities_int_array" to listOf("1", "2"),
+            "nr_advanced_threshold_bandwidth_khz_int" to listOf("200000"),
         )
-        val carrierConfigXml = carrierDefaults.joinToString("\n", "<bundle>\n", "\n</bundle>") { (key, value) ->
+        val carrierConfigXml = carrierDefaults.joinToString("\n", "<bundle>\n", "\n</bundle>") { (key, values) ->
             when {
-                key.endsWith("_bool") -> "<boolean name=\"$key\" value=\"$value\" />"
-                key.endsWith("_long") -> "<long name=\"$key\" value=\"$value\" />"
-                else -> "<int-array name=\"$key\" num=\"1\"><item value=\"$value\" /></int-array>"
+                key.endsWith("_bool") -> "<boolean name=\"$key\" value=\"${values.first()}\" />"
+                key.endsWith("_long") -> "<long name=\"$key\" value=\"${values.first()}\" />"
+                key.endsWith("_int") -> "<int name=\"$key\" value=\"${values.first()}\" />"
+                else -> values.joinToString("", "<int-array name=\"$key\" num=\"${values.size}\">", "</int-array>") { v ->
+                    "<item value=\"$v\" />"
+                }
             }
         }
 
@@ -5048,7 +5054,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             if (result.lineSequence().none { it.trim() == "New value:" }) {
                 log("radio: carrier config batch failed: ${result.trim().ifEmpty { "no response" }.take(280)}")
                 result = guestShell(
-                    carrierDefaults.joinToString("; ") { (key, value) -> "cmd phone cc set-value -s 0 $key $value 2>&1" },
+                    carrierDefaults.joinToString("; ") { (key, values) -> "cmd phone cc set-value -s 0 $key ${values.joinToString(" ")} 2>&1" },
                     30_000,
                 )
             }

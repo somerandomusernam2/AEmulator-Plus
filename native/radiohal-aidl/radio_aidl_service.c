@@ -305,7 +305,8 @@ static void on_died(void *cookie) {
 
 /* ---- state of the emulated modem ---------------------------------------------------------------------------------- */
 static i32 g_state;                 /* RadioState */
-static int g_present, g_up, g_rat;
+static int g_present, g_up, g_rat, g_nr_sa, g_nr_mmwave;
+static int g_reported_rat = -1, g_reported_nr_sa = -1, g_reported_nr_mmwave = -1;
 static i32 g_allowed = -1;          /* allowed network types bitmap, -1 until first set */
 static i32 g_call = -1;             /* Call.STATE_*, -1 = no call */
 static int g_call_mt;
@@ -314,19 +315,49 @@ static i32 g_smsref;
 static u8 g_dc[8];                  /* active data calls, cid = index + 1 */
 static i32 g_usage = E_network_UsageSetting_DATA_CENTRIC;
 
+static int is_lte_family(int rat) {
+    return rat == E_RadioTechnology_LTE || rat == E_RadioTechnology_LTE_CA || rat == E_RadioTechnology_NR;
+}
+static int any_dc_active(void) {
+    for (int i = 0; i < 8; i++) if (g_dc[i]) return 1;
+    return 0;
+}
+static i32 parse_int_s(const char *s) {
+    i32 v = 0; int neg = 0;
+    if (*s == '-') { neg = 1; s++; }
+    while (*s >= '0' && *s <= '9') { v = v * 10 + (*s - '0'); s++; }
+    return neg ? -v : v;
+}
 static void load_state(void) {
     cfg_load();
     g_present = cfg_int("sim") != 0;
     g_up = cfg_int("up") != 0;
-    g_rat = cfg_int("rat");
+    g_rat = g_reported_rat >= 0 ? g_reported_rat : cfg_int("rat");
+    g_nr_sa = g_reported_nr_sa >= 0 ? g_reported_nr_sa : cfg_int("nr_sa") != 0;
+    g_nr_mmwave = g_reported_nr_mmwave >= 0 ? g_reported_nr_mmwave : cfg_int("nr_mmwave") != 0;
     if (g_rat <= 0) g_rat = E_RadioTechnology_UMTS;
 }
 static i32 supported_raf(void) {
-    static const int rats[] = { E_RadioTechnology_GPRS, E_RadioTechnology_EDGE, E_RadioTechnology_UMTS, E_RadioTechnology_HSDPA,
-        E_RadioTechnology_HSUPA, E_RadioTechnology_HSPA, E_RadioTechnology_LTE, E_RadioTechnology_HSPAP, E_RadioTechnology_GSM };
+    static const int rats[] = {
+        E_RadioTechnology_GPRS, E_RadioTechnology_EDGE, E_RadioTechnology_UMTS, E_RadioTechnology_HSDPA,
+        E_RadioTechnology_HSUPA, E_RadioTechnology_HSPA, E_RadioTechnology_LTE, E_RadioTechnology_HSPAP,
+        E_RadioTechnology_GSM, E_RadioTechnology_TD_SCDMA, E_RadioTechnology_LTE_CA, E_RadioTechnology_NR
+    };
     i32 m = 0;
     for (unsigned i = 0; i < sizeof rats / sizeof *rats; i++) m |= 1 << rats[i];
     return m;
+}
+static i32 preferred_raf(int rat) {
+    i32 gsm = (1 << E_RadioTechnology_GPRS) | (1 << E_RadioTechnology_EDGE) | (1 << E_RadioTechnology_GSM);
+    i32 wcdma = (1 << E_RadioTechnology_UMTS) | (1 << E_RadioTechnology_HSDPA) | (1 << E_RadioTechnology_HSUPA) |
+        (1 << E_RadioTechnology_HSPA) | (1 << E_RadioTechnology_HSPAP);
+    i32 lte = (1 << E_RadioTechnology_LTE) | (1 << E_RadioTechnology_LTE_CA);
+
+    if (rat <= E_RadioTechnology_EDGE || rat == E_RadioTechnology_GSM) return gsm;
+    if (rat == E_RadioTechnology_TD_SCDMA) return gsm | wcdma | (1 << E_RadioTechnology_TD_SCDMA);
+    if (rat == E_RadioTechnology_NR) return gsm | wcdma | lte | (1 << E_RadioTechnology_NR);
+    if (is_lte_family(rat)) return gsm | wcdma | lte;
+    return gsm | wcdma;
 }
 
 /* ---- indications -------------------------------------------------------------------------------------------------- */
@@ -406,37 +437,191 @@ static void wr_card(AParcel *p) {
     w_i32(p, E_config_MultipleEnabledProfilesMode_NONE);
     pc_end(p, pos);
 }
+static void wr_operator_info(AParcel *p) {
+    i32 pos = obj_begin(p);
+    w_str(p, cfg("operator"));
+    w_str(p, cfg("short"));
+    w_str(p, cfg("numeric"));
+    w_i32(p, C_network_OperatorInfo_STATUS_CURRENT);
+    pc_end(p, pos);
+}
 static void wr_signal(AParcel *p) {
     int r = g_rat;
-    int lte = r == E_RadioTechnology_LTE || r == E_RadioTechnology_LTE_CA;
+    int nr = r == E_RadioTechnology_NR;
+    int nr_sa = nr && g_nr_sa;
+    int lte = (r == E_RadioTechnology_LTE || r == E_RadioTechnology_LTE_CA || (nr && !nr_sa));
     int gsm = r == E_RadioTechnology_GPRS || r == E_RadioTechnology_EDGE || r == E_RadioTechnology_GSM;
+    int tdscdma = r == E_RadioTechnology_TD_SCDMA;
+    int wcdma = !nr && !lte && !gsm && !tdscdma;
     i32 pos = obj_begin(p), q;
     q = obj_begin(p);                              /* gsm */
-    w_i32(p, gsm ? 20 : UNAVAIL); w_i32(p, gsm ? 99 : UNAVAIL); w_i32(p, UNAVAIL); pc_end(p, q);
+    w_i32(p, (g_up && gsm) ? 20 : UNAVAIL); w_i32(p, (g_up && gsm) ? 99 : UNAVAIL); w_i32(p, UNAVAIL); pc_end(p, q);
     q = obj_begin(p); w_i32(p, UNAVAIL); w_i32(p, UNAVAIL); pc_end(p, q);                       /* cdma */
     q = obj_begin(p); w_i32(p, UNAVAIL); w_i32(p, UNAVAIL); w_i32(p, UNAVAIL); pc_end(p, q);    /* evdo */
     q = obj_begin(p);                              /* lte */
-    w_i32(p, lte ? 20 : UNAVAIL); w_i32(p, lte ? 90 : UNAVAIL); w_i32(p, lte ? 9 : UNAVAIL); w_i32(p, lte ? 100 : UNAVAIL);
-    w_i32(p, lte ? 12 : UNAVAIL); w_i32(p, UNAVAIL); w_i32(p, UNAVAIL); pc_end(p, q);
-    q = obj_begin(p); w_i32(p, UNAVAIL); w_i32(p, UNAVAIL); w_i32(p, UNAVAIL); pc_end(p, q);    /* tdscdma */
+    w_i32(p, (g_up && lte) ? 20 : UNAVAIL); w_i32(p, (g_up && lte) ? 90 : UNAVAIL); w_i32(p, (g_up && lte) ? 9 : UNAVAIL);
+    w_i32(p, (g_up && lte) ? 100 : UNAVAIL); w_i32(p, (g_up && lte) ? 12 : UNAVAIL); w_i32(p, UNAVAIL); w_i32(p, UNAVAIL);
+    pc_end(p, q);
+    q = obj_begin(p);                              /* tdscdma */
+    w_i32(p, (g_up && tdscdma) ? 20 : UNAVAIL); w_i32(p, (g_up && tdscdma) ? 99 : UNAVAIL);
+    w_i32(p, (g_up && tdscdma) ? 55 : UNAVAIL); pc_end(p, q);
     q = obj_begin(p);                              /* wcdma */
-    w_i32(p, (!lte && !gsm) ? 20 : UNAVAIL); w_i32(p, (!lte && !gsm) ? 99 : UNAVAIL); w_i32(p, UNAVAIL); w_i32(p, UNAVAIL); pc_end(p, q);
+    w_i32(p, (g_up && wcdma) ? 20 : UNAVAIL); w_i32(p, (g_up && wcdma) ? 99 : UNAVAIL);
+    w_i32(p, UNAVAIL); w_i32(p, UNAVAIL); pc_end(p, q);
     q = obj_begin(p);                              /* nr */
-    for (int i = 0; i < 7; i++) w_i32(p, UNAVAIL);
-    w_i32(p, 0);                                   /* csiCqiReport[] */
-    w_i32(p, UNAVAIL);
+    if (g_up && nr) {
+        i32 rsrp = g_nr_mmwave ? 78 : 85;
+        i32 rsrq = g_nr_mmwave ? 8 : 10;
+        i32 sinr = g_nr_mmwave ? 25 : 20;
+        w_i32(p, rsrp); w_i32(p, rsrq); w_i32(p, sinr);
+        w_i32(p, rsrp); w_i32(p, rsrq); w_i32(p, sinr);
+        w_i32(p, 1);                               /* csiCqiTableIndex */
+        w_i32(p, 0);                               /* csiCqiReport[] */
+        w_i32(p, UNAVAIL);                         /* timingAdvance */
+    } else {
+        for (int i = 0; i < 7; i++) w_i32(p, UNAVAIL);
+        w_i32(p, 0);                               /* csiCqiReport[] */
+        w_i32(p, UNAVAIL);
+    }
     pc_end(p, q);
     pc_end(p, pos);
 }
+static void wr_cell_identity(AParcel *p, int nr_sa) {
+    if (g_up && g_rat == E_RadioTechnology_NR && nr_sa) {
+        i32 nrarfcn = g_nr_mmwave ? 2079165 : 633984;
+        i32 band = g_nr_mmwave ? E_network_NgranBands_BAND_261 : E_network_NgranBands_BAND_78;
+        w_i32(p, 1); w_i32(p, 6);                  /* non-null union, tag 6 = nr */
+        i32 pos = obj_begin(p);
+        w_str(p, cfg("mcc")); w_str(p, cfg("mnc"));
+        w_i64(p, 1);                               /* nci */
+        w_i32(p, 1);                               /* pci */
+        w_i32(p, 1);                               /* tac */
+        w_i32(p, nrarfcn);
+        wr_operator_info(p);
+        w_i32(p, 0);                               /* additionalPlmns[] */
+        w_i32(p, 1); w_i32(p, band);               /* bands[] */
+        pc_end(p, pos);
+    } else if (g_up && is_lte_family(g_rat)) {
+        w_i32(p, 1); w_i32(p, 5);                  /* non-null union, tag 5 = lte */
+        i32 pos = obj_begin(p);
+        w_str(p, cfg("mcc")); w_str(p, cfg("mnc"));
+        w_i32(p, 1);                               /* ci */
+        w_i32(p, 1);                               /* pci */
+        w_i32(p, 1);                               /* tac */
+        w_i32(p, 1850);                            /* earfcn */
+        wr_operator_info(p);
+        w_i32(p, 20000);                           /* bandwidth */
+        w_i32(p, 0);                               /* additionalPlmns[] */
+        w_i32(p, 0);                               /* csgInfo (null) */
+        w_i32(p, 1); w_i32(p, E_network_EutranBands_BAND_3); /* bands[] */
+        pc_end(p, pos);
+    } else {
+        wd_type(p, RT_network_CellIdentity);
+    }
+}
+static void wr_access_tech_info(AParcel *p, int nr_sa, int is_nr) {
+    if (g_up && is_nr && nr_sa) {
+        w_i32(p, 1); w_i32(p, 3);                  /* non-null union, tag 3 = ngranNrVopsInfo */
+        i32 pos = obj_begin(p);
+        w_i32(p, C_network_NrVopsInfo_VOPS_INDICATOR_VOPS_OVER_3GPP);
+        w_i32(p, C_network_NrVopsInfo_EMC_INDICATOR_NR_CONNECTED_TO_5GCN);
+        w_i32(p, C_network_NrVopsInfo_EMF_INDICATOR_NR_CONNECTED_TO_5GCN);
+        pc_end(p, pos);
+    } else if (g_up && is_lte_family(g_rat)) {
+        w_i32(p, 1); w_i32(p, 2);                  /* non-null union, tag 2 = eutranInfo */
+        i32 pos = obj_begin(p), q;
+        q = obj_begin(p);                          /* lteVopsInfo */
+        w_i32(p, 1); w_i32(p, 1);
+        pc_end(p, q);
+        q = obj_begin(p);                          /* nrIndicators */
+        w_i32(p, is_nr ? 1 : 0);                   /* isEndcAvailable */
+        w_i32(p, 0);                               /* isDcNrRestricted */
+        w_i32(p, is_nr ? 1 : 0);                   /* isNrAvailable */
+        pc_end(p, q);
+        w_i32(p, E_network_EutranRegistrationInfo_AttachResultType_COMBINED);
+        w_i32(p, 0);                               /* extraInfo */
+        w_i32(p, 0);                               /* satelliteTechnology */
+        pc_end(p, pos);
+    } else {
+        wd_type(p, RT_network_AccessTechnologySpecificInfo);
+    }
+}
 static void wr_reg(AParcel *p) {
+    int is_nr = g_rat == E_RadioTechnology_NR;
+    int nr_sa = is_nr && g_nr_sa;
+    i32 reported_rat = !g_up ? E_RadioTechnology_UNKNOWN : (is_nr && !nr_sa) ? E_RadioTechnology_LTE : g_rat;
     i32 pos = obj_begin(p);
     w_i32(p, g_up ? E_network_RegState_REG_HOME : E_network_RegState_NOT_REG_MT_NOT_SEARCHING_OP);
-    w_i32(p, g_up ? g_rat : E_RadioTechnology_UNKNOWN);
+    w_i32(p, reported_rat);
     w_i32(p, E_network_RegistrationFailCause_NONE);
-    wd_type(p, RT_network_CellIdentity);
+    wr_cell_identity(p, nr_sa);
     w_str(p, g_up ? cfg("numeric") : "");
-    wd_type(p, RT_network_AccessTechnologySpecificInfo);
+    wr_access_tech_info(p, nr_sa, is_nr);
     pc_end(p, pos);
+}
+static void wr_pcc(AParcel *p, i32 status, i32 rat, i32 dl_ch, i32 bw_dl, i32 bw_ul, i32 pci, i32 band_tag, i32 band_val) {
+    i32 pos = obj_begin(p);
+    w_i32(p, status);
+    w_i32(p, rat);
+    w_i32(p, dl_ch);
+    w_i32(p, dl_ch);                               /* uplinkChannelNumber */
+    w_i32(p, bw_dl);
+    w_i32(p, bw_ul);
+    w_i32(p, 1); w_i32(p, 1);                      /* contextIds[] = { 1 } */
+    w_i32(p, pci);
+    w_i32(p, 1); w_i32(p, band_tag); w_i32(p, band_val); /* PhysicalChannelConfigBand */
+    pc_end(p, pos);
+}
+static void ind_signal_strength(void) {
+    AParcel *p = tx_begin(g_ind[IF_NETWORK]);
+    if (!p) return;
+    w_i32(p, E_RadioIndicationType_UNSOLICITED);
+    wr_signal(p);
+    tx_send(g_ind[IF_NETWORK], IN_NETWORK_currentSignalStrength, p);
+}
+static void ind_physical_channels(void) {
+    AParcel *p = tx_begin(g_ind[IF_NETWORK]);
+    if (!p) return;
+    w_i32(p, E_RadioIndicationType_UNSOLICITED);
+    if (!g_up || !any_dc_active() || !is_lte_family(g_rat)) {
+        w_i32(p, 0);
+    } else if (g_rat == E_RadioTechnology_NR) {
+        i32 nr_ch = g_nr_mmwave ? 2079165 : 633984;
+        i32 nr_dl = g_nr_mmwave ? 400000 : 100000;
+        i32 nr_ul = g_nr_mmwave ? 200000 : 100000;
+        i32 nr_band = g_nr_mmwave ? E_network_NgranBands_BAND_261 : E_network_NgranBands_BAND_78;
+        if (g_nr_sa) {
+            w_i32(p, 1);
+            wr_pcc(p, E_network_CellConnectionStatus_PRIMARY_SERVING, E_RadioTechnology_NR,
+                   nr_ch, nr_dl, nr_ul, 1, 4, nr_band);
+        } else {
+            w_i32(p, 2);
+            wr_pcc(p, E_network_CellConnectionStatus_PRIMARY_SERVING, E_RadioTechnology_LTE,
+                   1850, 20000, 20000, 1, 3, E_network_EutranBands_BAND_3);
+            wr_pcc(p, E_network_CellConnectionStatus_SECONDARY_SERVING, E_RadioTechnology_NR,
+                   nr_ch, nr_dl, nr_ul, 2, 4, nr_band);
+        }
+    } else if (g_rat == E_RadioTechnology_LTE_CA) {
+        w_i32(p, 2);
+        wr_pcc(p, E_network_CellConnectionStatus_PRIMARY_SERVING, E_RadioTechnology_LTE,
+               1850, 20000, 20000, 1, 3, E_network_EutranBands_BAND_3);
+        wr_pcc(p, E_network_CellConnectionStatus_SECONDARY_SERVING, E_RadioTechnology_LTE,
+               3350, 20000, 20000, 2, 3, E_network_EutranBands_BAND_7);
+    } else {
+        w_i32(p, 1);
+        wr_pcc(p, E_network_CellConnectionStatus_PRIMARY_SERVING, E_RadioTechnology_LTE,
+               1850, 20000, 20000, 1, 3, E_network_EutranBands_BAND_3);
+    }
+    tx_send(g_ind[IF_NETWORK], IN_NETWORK_currentPhysicalChannelConfigs, p);
+}
+static void ind_display_network_type(void) {
+    AParcel *p = tx_begin(g_ind[IF_NETWORK]);
+    if (!p) return;
+    w_i32(p, E_RadioIndicationType_UNSOLICITED);
+    w_i32(p, (g_up && g_rat == E_RadioTechnology_NR && g_nr_mmwave)
+        ? E_network_DisplayNetworkType_NR_ADVANCED
+        : E_network_DisplayNetworkType_UNKNOWN);
+    tx_send(g_ind[IF_NETWORK], IN_NETWORK_displayNetworkTypeChanged, p);
 }
 static void wr_call(AParcel *p) {
     i32 pos = obj_begin(p);
@@ -675,7 +860,9 @@ static void h_network(u32 code, i32 serial, const AParcel *in) {
     case RQ_NETWORK_getOperator:
         V.s[0] = g_up ? cfg("operator") : ""; V.s[1] = g_up ? cfg("short") : ""; V.s[2] = g_up ? cfg("numeric") : "";
         respond(IF_NETWORK, code, serial, 0, a_str3); break;
-    case RQ_NETWORK_getVoiceRadioTechnology: V.i = g_up ? g_rat : 0; respond(IF_NETWORK, code, serial, 0, a_i32); break;
+    case RQ_NETWORK_getVoiceRadioTechnology:
+        V.i = g_up ? ((g_rat == E_RadioTechnology_NR && !g_nr_sa) ? E_RadioTechnology_LTE : g_rat) : 0;
+        respond(IF_NETWORK, code, serial, 0, a_i32); break;
     case RQ_NETWORK_getNetworkSelectionMode: V.i = 0; respond(IF_NETWORK, code, serial, 0, a_i32); break;
     case RQ_NETWORK_getAllowedNetworkTypesBitmap: V.i = g_allowed == -1 ? supported_raf() : g_allowed; respond(IF_NETWORK, code, serial, 0, a_i32); break;
     case RQ_NETWORK_setAllowedNetworkTypesBitmap: g_allowed = rd_i32(in) & supported_raf(); respond(IF_NETWORK, code, serial, 0, NULL); break;
@@ -697,12 +884,15 @@ static void h_data(u32 code, i32 serial, const AParcel *in) {
         if (!cid) { respond(IF_DATA, code, serial, E_RadioError_NO_RESOURCES, NULL); break; }
         g_dc[cid - 1] = 1; V.i = cid;
         respond(IF_DATA, code, serial, 0, a_dcres);
+        ind_physical_channels();
+        ind_display_network_type();
         break;
     }
     case RQ_DATA_deactivateDataCall: {
         i32 cid = rd_i32(in);
         if (cid >= 1 && cid <= 8) g_dc[cid - 1] = 0;
         respond(IF_DATA, code, serial, 0, NULL);
+        ind_physical_channels();
         break;
     }
     case RQ_DATA_getDataCallList: respond(IF_DATA, code, serial, 0, a_dclist); break;
@@ -813,7 +1003,32 @@ static u32 g_ll;
 static void cs_line(char *l) {
     u8 d[512];
     LOG(L_INFO, "command: %.12s", l);
-    if (strncmp(l, "ring ", 5) == 0) {
+    if (strncmp(l, "rat ", 4) == 0) {
+        int sa = 0, mmwave = 0;
+        const char *q = l + 4;
+        int rat = parse_int_s(q);
+        while (*q && *q != ' ') q++;
+        if (*q == ' ') {
+            while (*q == ' ') q++;
+            sa = parse_int_s(q) != 0;
+            while (*q && *q != ' ') q++;
+            if (*q == ' ') {
+                while (*q == ' ') q++;
+                mmwave = parse_int_s(q) != 0;
+            }
+        }
+        if (rat < 1 || rat > E_RadioTechnology_NR || rat == E_RadioTechnology_IWLAN) return;
+        if (rat == g_reported_rat && sa == g_reported_nr_sa && mmwave == g_reported_nr_mmwave) return;
+        g_reported_rat = rat;
+        g_reported_nr_sa = sa;
+        g_reported_nr_mmwave = mmwave;
+        g_allowed = preferred_raf(rat);
+        load_state();
+        ind_default(IF_NETWORK, IN_NETWORK_networkStateChanged);
+        ind_signal_strength();
+        ind_physical_channels();
+        ind_display_network_type();
+    } else if (strncmp(l, "ring ", 5) == 0) {
         scpy(g_num, sizeof g_num, l + 5);
         g_call = C_voice_Call_STATE_INCOMING; g_call_mt = 1;
         call_changed();

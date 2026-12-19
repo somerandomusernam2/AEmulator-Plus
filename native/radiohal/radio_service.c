@@ -41,9 +41,9 @@ static i32 g_state;
 static i32 g_pref = -1;
 static i32 g_i0, g_i1;
 static const char *g_s[5];
-static int g_present, g_up, g_rat;
+static int g_present, g_up, g_rat, g_nr_sa, g_nr_mmwave;
 static int g_hidl14, g_data_active;
-static int g_reported_rat = -1;
+static int g_reported_rat = -1, g_reported_nr_sa = -1, g_reported_nr_mmwave = -1;
 static int g_sim_power = 1;
 static i32 g_preferred_bitmap = -1;
 static i32 g_call = -1;
@@ -244,7 +244,7 @@ static void ind_mobile_link(int data_changed) {
     pb_init(&p, 1024, 12);
     pb_cstr(&p, TOK_IND_14);
     pb_i32(&p, 0);
-    pb_channels_14(&p, active && is_lte_family(g_rat), g_rat);
+    pb_channels_14(&p, active && is_lte_family(g_rat), g_rat, g_nr_sa, g_nr_mmwave);
     send_txn(BC_TRANSACTION, g_ind.handle, IND_PHYSICAL_CHANNELS_14, TF_ONE_WAY, &p);
 }
 
@@ -266,6 +266,8 @@ static void load_state(void) {
     g_present = cfg_int("sim") != 0 && (!g_hidl14 || g_sim_power);
     g_up = cfg_int("up") != 0 && (!g_hidl14 || (g_state == 10 && g_sim_power));
     g_rat = g_reported_rat >= 0 ? g_reported_rat : cfg_int("rat");
+    g_nr_sa = g_reported_nr_sa >= 0 ? g_reported_nr_sa : cfg_int("nr_sa") != 0;
+    g_nr_mmwave = g_reported_nr_mmwave >= 0 ? g_reported_nr_mmwave : cfg_int("nr_mmwave") != 0;
     if (g_pref < 0) g_pref = is_lte_family(g_rat) ? 9 : 0;
 }
 
@@ -298,10 +300,10 @@ static void respond_new(u32 code, const char *descriptor, i32 serial, i32 error)
     switch (code) {
     case 134: pb_empty_struct(&response, 8); break;
     case 140: if (g_call >= 0) pb_calls(&response, 1); else pb_empty_vec(&response); break;
-    case 142: pb_reg_new(&response, 1, g_up, is_lte_family(g_rat) ? 3 : g_rat); break;
+    case 142: pb_reg_new(&response, 1, g_up, is_lte_family(g_rat) ? 3 : g_rat, 0); break;
     case 146: pb_i32(&response, 1); break;
     case 149: pb_empty_vec(&response); break;
-    case 150: pb_reg_new(&response, 0, g_up, g_rat); break;
+    case 150: pb_reg_new(&response, 0, g_up, g_rat, g_nr_sa); break;
     case 151: pb_card_14(&response, g_present); break;
     case 152: pb_i32(&response, g_preferred_bitmap); break;
     case 154: pb_setup_14(&response, 1, g_up && g_data_active, 0); break;
@@ -311,7 +313,7 @@ static void respond_new(u32 code, const char *descriptor, i32 serial, i32 error)
         pb_empty_children(&response, parent, 0, 2);
         pb_i32(&response, 0);
         break;
-    case 158: pb_signal_14(&response, g_up, g_rat); break;
+    case 158: pb_signal_14(&response, g_up, g_rat, g_nr_mmwave); break;
     default: break;
     }
     send_txn(BC_TRANSACTION, g_resp.handle, code, TF_ONE_WAY, &response);
@@ -793,9 +795,24 @@ static void cs_line(char *l) {
 
     LOG(L_INFO, "command: %.12s", l);
     if (g_hidl14 && strncmp(l, "rat ", 4) == 0) {
-        rat = parse_int(l + 4);
-        if (rat < 1 || rat > RAT_NR || rat == 18 || rat == g_reported_rat) return;
+        int sa = 0, mmwave = 0;
+        q = l + 4;
+        rat = parse_int(q);
+        while (*q && *q != ' ') q++;
+        if (*q == ' ') {
+            while (*q == ' ') q++;
+            sa = parse_int(q) != 0;
+            while (*q && *q != ' ') q++;
+            if (*q == ' ') {
+                while (*q == ' ') q++;
+                mmwave = parse_int(q) != 0;
+            }
+        }
+        if (rat < 1 || rat > RAT_NR || rat == 18) return;
+        if (rat == g_reported_rat && sa == g_reported_nr_sa && mmwave == g_reported_nr_mmwave) return;
         g_reported_rat = rat;
+        g_reported_nr_sa = sa;
+        g_reported_nr_mmwave = mmwave;
         g_preferred_bitmap = preferred_raf(rat);
         load_state();
         ind(3, 0, 0);

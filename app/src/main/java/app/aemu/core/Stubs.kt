@@ -87,7 +87,7 @@ class RilStub(
 
         networkType = next
         preferredNetwork = if (cdma) if (next == NetworkType.LTE) 8 else 4 else NetworkType.preferredMode(next)
-        if (modernHal && halSend("rat $next")) return true
+        if (modernHal && halSend(NetworkType.halRatCommand(next))) return true
         if (legacy == null) return false
         unsol(legacy, UNSOL_RESPONSE_VOICE_NETWORK_STATE_CHANGED, ByteArray(0))
         return true
@@ -100,7 +100,9 @@ class RilStub(
         return buildString {
             append("sim=").append(if (sim.present) 1 else 0).append('\n')
             append("up=").append(if (registered) 1 else 0).append('\n')
-            append("rat=").append(networkType).append('\n')
+            append("rat=").append(NetworkType.radioTech(networkType)).append('\n')
+            append("nr_sa=").append(if (NetworkType.isNrSa(networkType)) 1 else 0).append('\n')
+            append("nr_mmwave=").append(if (NetworkType.isMmWave(networkType)) 1 else 0).append('\n')
             append("imsi=").append(card.imsi).append('\n')
             append("iccid=").append(card.iccid).append('\n')
             append("mcc=").append(card.mcc).append('\n')
@@ -126,7 +128,7 @@ class RilStub(
     }
 
     /** technology of the voice registration: with LTE on CDMA voice is always 1x, data follows [networkType]; a plain CDMA or GSM modem has one */
-    private val voiceTech: Int get() = if (cdma && lteOnCdma) NetworkType.ONE_X_RTT else networkType
+    private val voiceTech: Int get() = if (cdma && lteOnCdma) NetworkType.ONE_X_RTT else NetworkType.radioTech(networkType)
 
     /** a plain CDMA phone registers on the network with no card (its subscription is in the modem's NV) */
     private val registered: Boolean get() = sim.present || (cdma && !lteOnCdma)
@@ -164,7 +166,7 @@ class RilStub(
         halOut = o
         log("radio: HAL service connected" + if (slot == 0) "" else " (SIM slot ${slot + 1})")
         try {
-            if (modernHal) halSend("rat $networkType")
+            if (modernHal) halSend(NetworkType.halRatCommand(networkType))
             while (true) {
                 val n = try { ins.read(buf) } catch (e: Exception) { -1 }
                 if (n < 0) break
@@ -542,7 +544,7 @@ class RilStub(
             RIL_REQUEST_SIGNAL_STRENGTH -> 0 to (if (cdma) cdmaSignal() else ints(20, 99, -1, -1, -1, -1, -1, 99, -1, -1, -1, -1, -1))
             // no SIM: the network still answers (emergency calls only), but there is no data registration
             RIL_REQUEST_VOICE_REGISTRATION_STATE -> 0 to (if (cdma) cdmaVoiceRegistration(up) else strs(if (up) "1" else "0", "0001", "00000001", voiceTech.toString()))
-            RIL_REQUEST_DATA_REGISTRATION_STATE -> 0 to strs(if (up) "1" else "0", "0001", "00000001", networkType.toString(), "0", "1")
+            RIL_REQUEST_DATA_REGISTRATION_STATE -> 0 to strs(if (up) "1" else "0", "0001", "00000001", NetworkType.radioTech(networkType).toString(), "0", "1")
             RIL_REQUEST_OPERATOR -> 0 to (if (up) strs(card.operator, card.operator.take(8), mcc + mnc) else nullStrs(3))
             RIL_REQUEST_SETUP_DATA_CALL -> if (up) 0 to dataCall(single = true) else E_GENERIC_FAILURE to ByteArray(0)
             RIL_REQUEST_DATA_CALL_LIST -> 0 to (if (up) dataCall(single = false) else noDataCalls())

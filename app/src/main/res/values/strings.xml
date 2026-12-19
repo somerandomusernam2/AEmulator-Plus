@@ -187,7 +187,7 @@
     <string name="vs_ram_custom">Custom</string>
     <string name="vs_ram_custom_hint">Amount</string>
     <string name="vs_network">Reported network</string>
-    <string name="vs_network_sub">The mobile network technology reported to the guest. Available options depend on the firmware.</string>
+    <string name="vs_network_sub">The mobile network technology reported to the guest (2G through 5G NR and 5G mmWave). Available options depend on the firmware.</string>
     <string name="m_network">Network</string>
     <string name="vs_radio_title">Radio</string>
     <string name="vs_radio">Emulate radio module</string>
@@ -275,6 +275,10 @@
     <string name="m_sms_body">Message</string>
     <string name="m_send">Send</string>
     <string name="m_charging">Charging</string>
+    <string name="m_charging_type" tools:ignore="MissingTranslation">Charging type</string>
+    <string name="m_charging_wired" tools:ignore="MissingTranslation">Wired</string>
+    <string name="m_charging_wireless" tools:ignore="MissingTranslation">Wireless</string>
+    <string name="m_battery_wireless_old_note" tools:ignore="MissingTranslation">Wireless charging requires Android 4.2 or newer.</string>
     <string name="m_host_battery">Use host battery</string>
     <string name="m_apply">Apply</string>
     <string name="m_reset">Reset</string>
