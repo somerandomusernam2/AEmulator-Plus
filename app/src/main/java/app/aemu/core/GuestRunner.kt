@@ -198,7 +198,10 @@ class GuestRunner(
         // tombstoned"), so the cause of an audio HAL death could not be read from the log export. Reported the same way now.
         val audioNative = program != null && (program.startsWith("/vendor/bin/hw/android.hardware.audio") ||
             program.startsWith("/system/vendor/bin/hw/android.hardware.audio") || program == "/system/bin/audioserver")
-        if (File(paths.bin, "crash.report").exists() || (program == "/system/bin/surfaceflinger" && !sfTombstone) || audioNative) e["AEMU64_CRASH"] = "1"
+        // PRISM DIAGNOSTIC BUILD (2026-12-12): crash reporting forced on for EVERY program, unconditionally.
+        // Stock gate was: File(paths.bin, "crash.report").exists() || surfaceflinger || audioNative.
+        // We need pc/lr + mappings for hwservicemanager/zygote on Meta Horizon trees, which die silently.
+        e["AEMU64_CRASH"] = "1"
         for (t in userTokens.filter(::isEnvToken)) e[t.substringBefore('=')] = t.substringAfter('=')
         for ((k, v) in extra) when {
             k.startsWith("DHD_SOCK_") -> e["AEMU64_SOCK_" + k.removePrefix("DHD_SOCK_")] = v

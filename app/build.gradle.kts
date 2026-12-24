@@ -89,7 +89,8 @@ android {
             if (canSign) signingConfig = signingConfigs.getByName("release")
         }
         debug {
-            applicationIdSuffix = ""
+            applicationIdSuffix = ".prism" // Prism diagnostic: install side-by-side, keep the stock app + its images
+            versionNameSuffix = "-prism19"
             // тот же ключ, что у релиза: отладочная сборка ставится поверх без потери образов
             if (canSign) signingConfig = signingConfigs.getByName("release")
         }
@@ -147,7 +148,25 @@ dependencies {
     testImplementation("org.json:json:20240303")   // the emulated Bluetooth store tests read and write JSON on the JVM
 }
 
-tasks.named("preBuild") { dependsOn(copyLegalNotices) }
+// PRISM DIAGNOSTIC: patch + rebuild the API-29 native runner from source so run64.c
+// instrumentation ships in the APK (see tools/prism_patch.py). Skips silently without an NDK.
+val prismPatch29 = tasks.register<Exec>("prismPatch29") {
+    workingDir = rootProject.projectDir
+    commandLine("python3", "tools/prism_patch.py")
+}
+val prismNative29 = tasks.register<Exec>("prismNative29") {
+    dependsOn(prismPatch29)
+    val ndkDir = listOfNotNull(
+        System.getenv("ANDROID_NDK_HOME"), System.getenv("ANDROID_NDK_ROOT"),
+        File(System.getenv("ANDROID_HOME") ?: "", "ndk").listFiles()?.maxByOrNull { it.name }?.absolutePath
+    ).firstOrNull { File(it, "toolchains/llvm/prebuilt/linux-x86_64/bin/clang").exists() }
+    onlyIf { ndkDir != null }
+    workingDir = rootProject.projectDir
+    environment("NDK", ndkDir ?: "")
+    commandLine("sh", "native/guest64/build.sh", "29")
+}
+
+tasks.named("preBuild") { dependsOn(copyLegalNotices, prismNative29) }
 
 tasks.register<Copy>("copyReleaseApks") {
     dependsOn("assembleRelease")
@@ -158,3 +177,6 @@ tasks.register<Copy>("copyReleaseApks") {
     }
     into(rootProject.layout.projectDirectory.dir("release-apks/$v"))
 }
+
+// Prism: packEngines must pack AFTER prismNative29 rebuilds hwcomposer/run64 into engineSrc
+tasks.named("packEngines") { mustRunAfter(prismNative29) }
