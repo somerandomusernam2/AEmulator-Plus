@@ -8,6 +8,7 @@
 #define BINDER_WRITE_READ 0xc0306201u
 #define BINDER_SET_MAX_THREADS 0x40046205u
 #define BINDER_SET_CONTEXT_MGR 0x40046207u
+#define BINDER_SET_CONTEXT_MGR_EXT 0x4018620du
 #define BINDER_THREAD_EXIT 0x40046208u
 #define BINDER_VERSION 0xc0046209u
 #define BC_TRANSACTION 0x40406300u
@@ -307,6 +308,7 @@ static char *bscratch(struct bth *t) {
 #define BR_TRANSACTION_SEC_CTX 0x80487202u
 static u64 g_sidnode[16]; static int g_nsid;
 static long se64_pid_ctx(int pid, char *out, unsigned cap);   // selinux64.h (included after this file)
+static unsigned idp_binder_ctx(char *out, int pid, unsigned uid);   // idpriv.h (included after this file)
 static int wants_sid(u64 ptr) { for (int i = 0; i < g_nsid; i++) if (g_sidnode[i] == ptr) return 1; return 0; }
 
 static long btxn(struct bth *t, u32 cmd, struct btd *d, u32 flags, u32 read_size) {
@@ -423,9 +425,9 @@ static long bread(struct bth *t, struct bwr *w) {
         struct btd d = { h.ptr, h.cookie, h.code, h.tflags, h.sender_pid, h.sender_euid, h.data_size, h.offsets_size, (u64)buf, (u64)offs };
         *out++ = sid ? BR_TRANSACTION_SEC_CTX : h.cmd; memcpy(out, &d, sizeof d); out = (u32 *)((char *)out + sizeof d);
         if (sid) {
-            // 2026-12-11: the sender's own context (selinux64.h), "su" only when no daemon says otherwise
+            // 2026-12-11: the sender's own context (selinux64.h); when aemuseld is off, idpriv.h gives app / core service domains
             char cx[150]; long cl = h.sender_pid > 0 ? se64_pid_ctx(h.sender_pid, cx, 150) : 0;
-            if (cl <= 1) { memcpy(cx, "u:r:su:s0", 10); cl = 10; }
+            if (cl <= 1) cl = (long)idp_binder_ctx(cx, h.sender_pid, h.sender_euid);
             char *cp = buf + total; memcpy(cp, cx, (u64)cl);
             u64 c = (u64)cp; memcpy(out, &c, 8); out += 2;
         }
@@ -730,6 +732,12 @@ static long binder_ioctl(int fd, u32 cmd, u64 arg) {
     switch (cmd) {
     case BINDER_WRITE_READ: return bwrite_read(t, (struct bwr *)arg);
     case BINDER_VERSION: *(int *)arg = 8; return 0;
+    // servicemanager asks for the caller's security context on handle 0 via BINDER_SET_CONTEXT_MGR_EXT
+    // (argument is a flat_binder_object; the context manager is node 0)
+    case BINDER_SET_CONTEXT_MGR_EXT:
+        if (arg && (((u32 *)arg)[1] & 0x1000) && g_nsid < 16 && !wants_sid(0)) g_sidnode[g_nsid++] = 0;
+        cmd = BINDER_SET_CONTEXT_MGR; arg = 0;
+        // fallthrough
     case BINDER_SET_MAX_THREADS: case BINDER_SET_CONTEXT_MGR: {
         struct { struct c_hdr h; u32 c, v; } m = { { OP_BCS, 0, 0, (u32)g_uid }, cmd == BINDER_SET_MAX_THREADS ? BC_AEMU_MAX_THREADS : BC_AEMU_CTX_MGR, arg ? *(u32 *)arg : 0 };
         return bsend(t->sock, &m, cmd == BINDER_SET_MAX_THREADS ? sizeof m : sizeof m - 4, 0, 0, 0, 0, 0, 0) < 0 ? -EBADF : 0;

@@ -46,12 +46,23 @@ static int idp_ok3(int cur_uid, int r, int e, int a0, int a1, int a2) {
 
 // --- the SELinux context of an app (appId = uid % 100000): the categories follow the AOSP seapp_contexts (levelFrom=all):
 // c<appId & 0xff>, c<256 + ((appId >> 8) & 3)>, c<512 + (user & 0xff)>, c<768 + ((user >> 8) & 3)>.
-// 0: the uid is not an app's (keep the legacy context), else the length of the line (with the newline) written to [out].
+// 0: the uid is not an app's, else the byte count written to [out] including the trailing NUL (no newline, as Linux
+// selinux_getprocattr() and aemuseld return — libselinux getpidcon_raw() does not strip '\n').
 static void idp_put(char **o, const char *s) { while (*s) *(*o)++ = *s++; }
 static void idp_putn(char **o, unsigned v) {
     char t[12]; int n = 0;
     do { t[n++] = (char)('0' + v % 10); v /= 10; } while (v);
     while (n) *(*o)++ = t[--n];
+}
+static int idp_streq(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+static unsigned idp_copy(char *out, const char *s) {
+    unsigned n = 0;
+    while (s[n]) { out[n] = s[n]; n++; }
+    out[n++] = 0;
+    return n;
 }
 static unsigned idp_context(char *out, unsigned uid, int zygote) {
     unsigned user = uid / 100000, app = uid % 100000;
@@ -68,8 +79,55 @@ static unsigned idp_context(char *out, unsigned uid, int zygote) {
             idp_put(&o, ",c"); idp_putn(&o, 512 + (user & 0xff)); idp_put(&o, ",c"); idp_putn(&o, 768 + ((user >> 8) & 3));
         }
     } else return 0;
-    *o++ = '\n'; *o = 0;
+    *o++ = 0;
     return (unsigned)(o - out);
+}
+
+// Read argv[0] from /proc/<pid>/cmdline (pid <= 0: /proc/self/cmdline). Returns 1 if non-empty.
+static int idp_read_cmdline(long pid, char *out, unsigned cap) {
+#ifdef IDP_READ_CMDLINE
+    return IDP_READ_CMDLINE(pid, out, cap);
+#elif defined(S4)
+    char p[40], *q = p;
+    if (cap < 2) return 0;
+    idp_put(&q, "/proc/");
+    if (pid > 0) idp_putn(&q, (unsigned)pid);
+    else idp_put(&q, "self");
+    idp_put(&q, "/cmdline");
+    *q = 0;
+    long fd = S4(NR_openat, AT_FDCWD, p, 02000000 /* O_RDONLY|O_CLOEXEC */, 0);
+    if (fd < 0) return 0;
+    long n = S3(NR_read, fd, out, cap - 1);
+    S1(NR_close, fd);
+    if (n <= 0) return 0;
+    out[n] = 0;
+    return out[0] != 0;
+#else
+    (void)pid; (void)cap;
+    if (out) out[0] = 0;
+    return 0;
+#endif
+}
+
+// Fallback SELinux domain when aemuseld is disabled: app domains from uid, core framework / service-manager domains
+// from argv[0] (Samsung One UI 6 servicemanager checks ctx.sid == "u:r:system_server:s0" to accept Java lazy
+// system services such as enterprise_policy / restriction_policy), else "u:r:su:s0".
+static unsigned idp_domain_ctx(char *out, unsigned uid, int uid_known, int zygote, const char *cmdline) {
+    if (uid_known) {
+        unsigned n = idp_context(out, uid, zygote);
+        if (n) return n;
+    }
+    if (cmdline && cmdline[0] && (!uid_known || uid < 10000)) {
+        if ((!uid_known || uid == 1000) && idp_streq(cmdline, "system_server"))
+            return idp_copy(out, "u:r:system_server:s0");
+        if (idp_streq(cmdline, "/system/bin/servicemanager"))
+            return idp_copy(out, "u:r:servicemanager:s0");
+        if (idp_streq(cmdline, "/vendor/bin/vndservicemanager") || idp_streq(cmdline, "/system/bin/vndservicemanager"))
+            return idp_copy(out, "u:r:vndservicemanager:s0");
+        if (idp_streq(cmdline, "/system/bin/hwservicemanager"))
+            return idp_copy(out, "u:r:hwservicemanager:s0");
+    }
+    return idp_copy(out, "u:r:su:s0");
 }
 
 // which process a /proc path is about, for /proc/<pid>/attr/current: 0 = this one (self, thread-self, own pid), else the pid
@@ -83,8 +141,7 @@ static long idp_attr_pid(const char *path, long mypid) {
     return 0;                                                 // self/..., thread-self/...
 }
 
-// The text of /proc/<path>/attr/current: an app's own context, else the legacy "u:r:su:s0" (root and the services of the image).
-// IDP_OTHER_UID(pid, &uid) is defined by the runner that can read the ids another process left (ids_put/ids_read), else 0.
+// The text of /proc/<path>/attr/current (NUL-terminated, no trailing '\n'): app / core framework domains, else "u:r:su:s0".
 static unsigned idp_attr_line(char *out, const char *path) {
     long mypid = S0(NR_getpid), pid = idp_attr_pid(path, mypid);
     unsigned uid = (unsigned)g_uid; int zy = g_idp_setid_cap, known = 1;
@@ -94,11 +151,25 @@ static unsigned idp_attr_line(char *out, const char *path) {
         { u64 id[2]; if (ids_read(pid, id)) { uid = (unsigned)id[0]; known = 1; } }
 #endif
     }
-    unsigned n = known ? idp_context(out, uid, zy) : 0;
-    if (!n) { const char *s = "u:r:su:s0\n"; n = 10; for (unsigned i = 0; i <= n; i++) out[i] = s[i]; }
-    return n;
+    if (known) {
+        unsigned n = idp_context(out, uid, zy);
+        if (n) return n;
+    }
+    char cmd[96];
+    if (!idp_read_cmdline(pid, cmd, sizeof cmd)) cmd[0] = 0;
+    return idp_domain_ctx(out, uid, known, zy, cmd);
 }
 
+// Caller context for BR_TRANSACTION_SEC_CTX when aemuseld is disabled (bclient.c): NUL-terminated, length includes '\0'.
+static unsigned idp_binder_ctx(char *out, int pid, unsigned uid) {
+    unsigned n = idp_context(out, uid, 0);
+    if (n) return n;
+    char cmd[96];
+    if (pid <= 0 || !idp_read_cmdline(pid, cmd, sizeof cmd)) cmd[0] = 0;
+    return idp_domain_ctx(out, uid, 1, 0, cmd);
+}
+
+#ifdef S4
 // Added 2026-12-12: stat() of /proc/<pid>/attr/current. It was answered with an all-zero struct (device 0, inode 0, owner root and
 // every time 1970): a detector that compares the node's ctime with the clock got "now minus fifty-seven years" (Duck Detector's
 // SELinux card: "attr/current ctime delta ns=-1797026762467877417", the NativeTest bit that reads as SELinux Hide). A kernel's proc
@@ -123,5 +194,6 @@ static void idp_attr_stat(struct kstat *st, const char *path) {
     st->st_mode = 0100666; st->st_size = 0; st->st_blocks = 0; st->st_nlink = 1;
     st->st_uid = (u32)g_uid; st->st_gid = (u32)g_gid;
 }
+#endif
 
 #endif

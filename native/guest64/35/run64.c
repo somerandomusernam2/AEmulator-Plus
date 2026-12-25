@@ -2910,6 +2910,7 @@ static void on_crash(int sig, void *info, void *uc) {
 // (SIG_DFL) the crash is reported here, on the program's stderr, with the mappings of pc and the callers.
 #include "../isaemu.h"          // Added for AEmulator Plus (2026-12-04): ldapr / cas / swp / ldadd ... on a CPU without LRCPC / LSE
 #include "../cpuquirk.h"        // Added for AEmulator Plus (2026-12-16): Exynos 9810 advertises what half its cores lack
+#include "../iptables_stub.h"   // Added for AEmulator Plus (2026-12-24): iptables-restore #PING + empty -L chain headers
 
 // The first instruction of each kind that this process had to emulate goes to <root>/dev/aemu-isa.log (one line per process
 // and kind: the program, pc, the word), so a log from a phone that is slow or fails later still shows what the CPU lacks.
@@ -3387,15 +3388,13 @@ void aemu_main(u64 *sp) {
         for (q = g_exe; *q; q++) if (*q == '/') b = q + 1;
         static const char *const mute[] = { "ip", "tc", "iptables", "ip6tables", "iptables-restore", "ip6tables-restore", "ndppd", 0 };
         // netd keeps one iptables-restore running and, after each batch of rules, sends "#PING" lines that the tool
-        // echoes back: that echo is how it knows the batch went in. Nothing is listed, every batch is accepted.
+        // echoes back: that echo is how it knows the batch went in. List commands (-L) emit an empty two-line chain header.
         if (seq(b, "iptables-restore") || seq(b, "ip6tables-restore")) {
-            char in[512]; long n; int bol = 1, ping = 0, at = 0;
-            while ((n = S3(NR_read, 0, in, sizeof in)) > 0) for (long i = 0; i < n; i++) {
-                if (bol) { ping = 1; at = 0; bol = 0; }
-                if (ping && at < 5 && in[i] != "#PING"[at]) ping = 0;
-                at++;
-                if (in[i] == '\n') { if (ping && at >= 6) S3(NR_write, 1, "#PING\n", 6); bol = 1; }
-            }
+            ipt_restore_loop(seq(b, "ip6tables-restore"));
+            S1(NR_exit_group, 0);
+        }
+        if (seq(b, "iptables") || seq(b, "ip6tables")) {
+            ipt_argv_list(gargc, gargv, seq(b, "ip6tables"));
             S1(NR_exit_group, 0);
         }
         for (int i = 0; mute[i]; i++) if (seq(b, mute[i])) S1(NR_exit_group, 0);
