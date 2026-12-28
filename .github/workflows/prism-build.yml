@@ -1,0 +1,31 @@
+name: Prism diagnostic build
+on:
+  push:
+    branches: [prism-crash-report]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+      - name: Build debug APK
+        run: sh gradlew --no-daemon '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aemulator-plus-crashreport
+          path: app/build/outputs/apk/debug/*.apk
+      - name: Publish release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -1)
+          gh release create prism-crash-report "$APK" --title "Prism diagnostic build" --notes "AEMU64_CRASH=1 forced on for every guest program (Prism hollywood diagnosis)." || gh release upload prism-crash-report "$APK" --clobber
