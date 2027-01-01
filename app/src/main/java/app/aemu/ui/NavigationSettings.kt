@@ -36,33 +36,36 @@ internal fun NavButton.labelRes(): Int = when (this) {
 }
 
 @Composable
-internal fun NavigationSettings(s: VmSettings, preRelease: Boolean = false, xperiaPlay: Boolean = false, set: (VmSettings) -> Unit) {
+internal fun NavBarButtonsSetting(s: VmSettings, set: (VmSettings) -> Unit) {
     val buttons = NavControls.parse(s.navButtons) - NavButton.LOCK
-    if (s.showNavBar) {
-        Text(stringResource(R.string.nav_buttons), modifier = Modifier.padding(horizontal = 16.dp))
-        (NavButton.entries - NavButton.LOCK).forEach { button ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(button in buttons, { on ->
-                    set(s.copy(navButtons = NavControls.encode(if (on) buttons + button else buttons - button)))
-                })
-                Text(stringResource(button.labelRes()), modifier = Modifier.weight(1f))
-            }
+    if (!s.showNavBar) return
+    Text(stringResource(R.string.nav_buttons), modifier = Modifier.padding(horizontal = 16.dp))
+    (NavButton.entries - NavButton.LOCK).forEach { button ->
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(button in buttons, { on ->
+                set(s.copy(navButtons = NavControls.encode(if (on) buttons + button else buttons - button)))
+            })
+            Text(stringResource(button.labelRes()), modifier = Modifier.weight(1f))
         }
-        Text(stringResource(R.string.nav_order), modifier = Modifier.padding(horizontal = 16.dp))
-        buttons.forEachIndexed { index, button ->
-            fun move(to: Int) {
-                val order = buttons.toMutableList()
-                order.removeAt(index); order.add(to, button)
-                set(s.copy(navButtons = NavControls.encode(order)))
-            }
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("${index + 1}. ${stringResource(button.labelRes())}", Modifier.weight(1f))
-                TextButton({ move(index - 1) }, enabled = index > 0) { Text(stringResource(R.string.nav_earlier)) }
-                TextButton({ move(index + 1) }, enabled = index < buttons.lastIndex) { Text(stringResource(R.string.nav_later)) }
-            }
-        }
-        TextButton({ set(s.copy(navButtons = NavControls.DEFAULT_BUTTONS)) }) { Text(stringResource(R.string.nav_reset)) }
     }
+    Text(stringResource(R.string.nav_order), modifier = Modifier.padding(horizontal = 16.dp))
+    buttons.forEachIndexed { index, button ->
+        fun move(to: Int) {
+            val order = buttons.toMutableList()
+            order.removeAt(index); order.add(to, button)
+            set(s.copy(navButtons = NavControls.encode(order)))
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("${index + 1}. ${stringResource(button.labelRes())}", Modifier.weight(1f))
+            TextButton({ move(index - 1) }, enabled = index > 0) { Text(stringResource(R.string.nav_earlier)) }
+            TextButton({ move(index + 1) }, enabled = index < buttons.lastIndex) { Text(stringResource(R.string.nav_later)) }
+        }
+    }
+    TextButton({ set(s.copy(navButtons = NavControls.DEFAULT_BUTTONS)) }) { Text(stringResource(R.string.nav_reset)) }
+}
+
+@Composable
+internal fun TrackballSetting(s: VmSettings, set: (VmSettings) -> Unit) {
     Toggle(stringResource(R.string.nav_trackball), stringResource(R.string.nav_trackball_sub), s.trackball) { set(s.copy(trackball = it)) }
     if (s.trackball) {
         Toggle(stringResource(R.string.nav_dpad_mode), stringResource(R.string.nav_dpad_sub), s.trackballDpad) { set(s.copy(trackballDpad = it)) }
@@ -71,6 +74,12 @@ internal fun NavigationSettings(s: VmSettings, preRelease: Boolean = false, xper
             Slider(s.trackballStepDp.toFloat(), { set(s.copy(trackballStepDp = it.toInt().coerceIn(4, 48))) }, valueRange = 4f..48f)
         }
     }
+}
+
+@Composable
+internal fun NavigationSettings(s: VmSettings, preRelease: Boolean = false, xperiaPlay: Boolean = false, set: (VmSettings) -> Unit) {
+    NavBarButtonsSetting(s, set)
+    TrackballSetting(s, set)
     // a pre-1.0 image has one combined keypad and keyboard window of its own, always on: neither input method applies
     if (!preRelease) {
         Toggle(stringResource(R.string.vi_mouse), stringResource(R.string.vi_mouse_sub), s.mouse) { set(s.copy(mouse = it)) }

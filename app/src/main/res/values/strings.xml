@@ -835,6 +835,11 @@
     <string name="vs_columns" tools:ignore="MissingTranslation">Columns</string>
     <string name="vs_col_auto" tools:ignore="MissingTranslation">Auto</string>
     <string name="vs_col_n" tools:ignore="MissingTranslation">%1$d Col</string>
+    <string name="vs_search" tools:ignore="MissingTranslation">Search settings</string>
+    <string name="vs_search_hint" tools:ignore="MissingTranslation">Search VM settings</string>
+    <string name="vs_search_clear" tools:ignore="MissingTranslation">Clear search</string>
+    <string name="vs_search_close" tools:ignore="MissingTranslation">Close search</string>
+    <string name="vs_search_empty" tools:ignore="MissingTranslation">No matching settings</string>
     <string name="m_gps">GPS manager</string>
     <string name="vs_gps">Emulated GPS</string>
     <string name="vs_gps_sub">Gives the guest a GPS receiver and adds a GPS manager to the ⋮ menu: type coordinates, pick a point on a map or let the position move, while the VM runs. Apps get a real GPS fix with satellites and NMEA, not a mock location. If they report no GPS, switch Location on in the guest. Android 1.0–17.</string>

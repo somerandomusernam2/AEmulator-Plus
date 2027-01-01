@@ -122,11 +122,9 @@ internal fun BatterySpoofSettings(s: VmSettings, set: (VmSettings) -> Unit) {
     Text(stringResource(R.string.vs_battery_spoof_note), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
 }
 
-/** Screen diagonal (turns the resolution into the pixels per inch the display reports) and the HDR types it claims. */
+/** Screen diagonal (turns the resolution into the pixels per inch the display reports). */
 @Composable
-internal fun DisplaySpoofSettings(s: VmSettings, api: Int, set: (VmSettings) -> Unit) {
-    var menu by remember { mutableStateOf(false) }
-    val hdr = HdrSupport.parse(s.hdr)
+internal fun ScreenSizeSpoofSetting(s: VmSettings, set: (VmSettings) -> Unit) {
     ListItem(
         headlineContent = { Text(stringResource(R.string.vs_screen_size)) },
         supportingContent = {
@@ -149,6 +147,12 @@ internal fun DisplaySpoofSettings(s: VmSettings, api: Int, set: (VmSettings) -> 
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
+}
+
+@Composable
+internal fun HdrSpoofSetting(s: VmSettings, api: Int, set: (VmSettings) -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    val hdr = HdrSupport.parse(s.hdr)
     ListItem(
         headlineContent = { Text(stringResource(R.string.vs_hdr)) },
         supportingContent = { Text(stringResource(if (api >= 24) R.string.vs_hdr_sub else R.string.vs_hdr_old)) },
